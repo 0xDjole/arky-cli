@@ -18,12 +18,13 @@ function rowsServer(rows) {
   let clock = 1000;
   const answer = ({ method, path, body }) => {
     const [, , , , name, ...rest] = path.split("?")[0].split("/");
-    if (name === "indexes") {
+    if (name === "indexes" && rest[0] === "available") {
       const target = new URL(path, "http://arky").searchParams.get("target");
       return { body: lists[target] ? [{ id: "1", key: `all-${target}`, type: "list" }] : [] };
     }
     const table = (rows[name] ??= []);
     if (method === "POST" && rest[0] === "query") return { body: { items: table, cursor: null } };
+    if (method === "GET" && !rest.length) return { body: { items: table, cursor: null } };
     if (method === "GET") {
       const row = rest[0] === "by-key" ? table.find(({ key }) => key === rest[1]) : table.find(({ id }) => id === rest[0]);
       return row ? { body: row } : missing;
@@ -31,7 +32,8 @@ function rowsServer(rows) {
     clock += 1;
     writes.push({ method, name, body });
     if (method === "POST") {
-      const row = { space_id: spaceId, ...body, created_at: clock, updated_at: clock };
+      const status = name === "indexes" ? { status: { type: "queued" } } : {};
+      const row = { space_id: spaceId, ...status, ...body, created_at: clock, updated_at: clock };
       table.push(row);
       return { body: row };
     }
@@ -104,6 +106,32 @@ test("an item is created after the item it names", async () => {
     const { status, error } = await arky(["apply", "--space-id", spaceId], { url, cwd: directory });
     assert.equal(status, 0, JSON.stringify(error));
     assert.deepEqual(writes.map(({ body }) => body.key), ["b", first]);
+  });
+});
+
+test("a changed index is replaced by a new one, and one still being built is left alone", async () => {
+  const collection_id = "99999999-9999-4999-8999-999999999999";
+  const ready = {
+    space_id: spaceId,
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    key: "by-email",
+    type: { type: "record_lookup", collection_id, field_ids: ["a"], unique: false },
+    status: { type: "ready" },
+    created_at: 1,
+    updated_at: 1,
+  };
+  await withRows({ indexes: [ready] }, async ({ url, writes }) => {
+    const directory = emptyDirectory();
+    const options = { url, cwd: directory };
+    const type = { ...ready.type, unique: true };
+    save(directory, "arky/index/by-email.json", { key: "by-email", type });
+    const first = await arky(["apply", "--space-id", spaceId], options);
+    assert.equal(first.status, 0, JSON.stringify(first.error));
+    assert.deepEqual(first.answer.updated, [{ file: "arky/index/by-email.json", fields: ["type.unique"] }]);
+    assert.deepEqual(writes[0].body.replaces, { type: "replaces", index_id: ready.id });
+    const second = await arky(["apply", "--space-id", spaceId], options);
+    assert.equal(second.answer.unchanged, 1);
+    assert.equal(writes.length, 1);
   });
 });
 
