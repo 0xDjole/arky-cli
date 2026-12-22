@@ -77,6 +77,7 @@ arky apply --space-id <space_id>                # sends it
 - Items are created in the order they need each other. Name another item by its `id`.
 - Applying the same files twice changes nothing. Nothing is ever deleted: use `arky market delete`.
 - When a file is refused, the answer names the file and what was already sent. Correct it and apply again.
+- An index is matched by its `key`. A changed index is built anew and takes over when it is ready.
 - Records can hold personal data, so they are left out unless you name their collections: `arky pull --space-id <space_id> --records service-text,product-text`.
 - Lists come from the space's indexes. `unlisted` in the answer of `arky pull` names what has no index yet.
 - Items with a secret, such as webhooks and card providers, are listed in `skipped`. Arky never shows the secret again.

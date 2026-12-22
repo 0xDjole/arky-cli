@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test, { after, before } from "node:test";
+import { arky, emptyDirectory } from "../helpers/arky.mjs";
+import { emailCode, startArky } from "../helpers/local-server.mjs";
+
+const day = 86_400_000;
+const hour = 3_600_000;
+const minute = 60_000;
+const home = emptyDirectory();
+const cwd = emptyDirectory();
+const id = Object.fromEntries(
+  [
+    "space", "market", "channel", "location", "tax", "service", "doctor", "offering", "rule", "price", "cash",
+    "intake", "patientField", "allergiesField", "visitors", "bookRule", "patient", "cart", "line", "order", "form", "payment",
+  ].map((name) => [name, randomUUID()]),
+);
+let server;
+
+async function run(words, options = {}) {
+  const { status, answer, error } = await arky(words, { url: server.settings.TEST_API_URL, token: null, home, cwd, ...options });
+  assert.equal(status, 0, `arky ${words.join(" ")}: ${JSON.stringify(error)}`);
+  return answer;
+}
+
+const send = (command, input) => run([...command.split(" "), "--input", "-"], { input: JSON.stringify(input) });
+
+function file(path, value) {
+  const full = join(cwd, "arky", path);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, JSON.stringify(value, null, 2));
+}
+
+function writeClinic() {
+  const always = { type: "always" };
+  const active = { type: "active" };
+  const weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const window = { location_id: id.location, from: 8 * hour, to: 16 * hour };
+  file("location/main.json", {
+    id: id.location,
+    key: "main",
+    address: { country: "BA", street1: "Titova 1", city: "Sarajevo", postal_code: "71000" },
+    timezone: "Europe/Sarajevo",
+    status: active,
+  });
+  file("tax-category/health.json", {
+    id: id.tax,
+    key: "health",
+    rules: [{ id: randomUUID(), areas: [{ type: "country", country: "BA" }], treatment: { type: "exempt", reason: "Health care" }, schedule: always }],
+  });
+  file("payment-option/cash.json", { id: id.cash, key: "cash", type: "manual", status: "active" });
+  file("booking-service/checkup.json", {
+    id: id.service,
+    key: "checkup",
+    status: active,
+    length: 30 * minute,
+    slot_interval: 30 * minute,
+    booking_window: { type: "advance_limit", opens_before_start: 60 * day, closes_before_start: hour },
+    tax_category_id: id.tax,
+    document_item: { type: "named", name: "Pregled", unit: "kom" },
+  });
+  file("booking-resource/dr-ana.json", {
+    id: id.doctor,
+    key: "dr-ana",
+    type: { type: "general" },
+    status: active,
+    capacity: { type: "hard", units: 1 },
+    schedule: {
+      timezone: "Europe/Sarajevo",
+      weekly_availability: Object.fromEntries(weekdays.map((name) => [name, [window]])),
+      date_overrides: {},
+      time_off: [],
+      daily_limits: [],
+    },
+  });
+  file("booking-offering/checkup-main.json", {
+    id: id.offering,
+    key: "checkup-main",
+    booking_service_id: id.service,
+    locations: { type: "all" },
+    hours: { type: "all" },
+    status: active,
+    rules: [
+      {
+        id: id.rule,
+        required: true,
+        type: {
+          type: "resource",
+          candidates: { type: "ids", booking_resource_ids: [id.doctor] },
+          demand: { type: "fixed", units: 1 },
+          times: [{ type: "until_service_end", from: 0, offset: 0 }],
+        },
+      },
+    ],
+  });
+  file("price/checkup.json", {
+    id: id.price,
+    tier: "standard",
+    market_id: id.market,
+    target: { type: "booking_offering_per_visit", offering_id: id.offering },
+    amount: 5000,
+    compare_at: { type: "none" },
+    changes: [],
+    schedule: always,
+    status: active,
+    position: 0,
+  });
+  file("market/bih.json", { id: id.market, key: "bih", countries: ["BA"], payment_option_ids: [id.cash] });
+  file("collection/intake.json", {
+    id: id.intake,
+    key: "intake",
+    status: active,
+    schema: [
+      { id: id.patientField, key: "patient", label: { bs: "Pacijent" }, type: { type: "identity", required: true, unique: true, on_delete: "delete_record" } },
+      { id: id.allergiesField, key: "allergies", label: { bs: "Alergije" }, type: { type: "text", required: true, unique: false } },
+    ],
+  });
+  file("access/patients.json", {
+    id: id.visitors,
+    key: "patients",
+    conditions: [],
+    rules: [
+      {
+        id: id.bookRule,
+        type: {
+          type: "book_services",
+          services: { type: "all" },
+          conditions: [],
+          forms: [{ type: "required_once", collection_id: id.intake, link_field_id: id.patientField }],
+        },
+      },
+    ],
+  });
+}
+
+before(async () => {
+  server = await startArky();
+});
+
+after(async () => {
+  await server?.close();
+});
+
+test("a clinic is set up from files, takes a booking with its form and gets paid", async () => {
+  const email = `clinic-${Date.now()}@example.com`;
+  await run(["login", "--space-id", server.settings.PUBLIC_ARKY_SPACE_ID, "--email", email]);
+  const code = await run(["login", "--code", await emailCode({ settings: server.settings, email })]);
+  if (code.pin_needed) await run(["login", "--pin", "4821"]);
+
+  await send("space create", {
+    id: id.space,
+    key: `clinic-${Date.now()}`,
+    type: { type: "standard", network_space_id: server.settings.PUBLIC_ARKY_SPACE_ID, owner: { type: "caller" } },
+    market: {
+      id: id.market,
+      key: "bih",
+      currency: "bam",
+      tax_mode: "inclusive",
+      seller: {
+        name: "Klinika Ana",
+        address: { name: null, company: "Klinika Ana", street1: "Titova 1", street2: null, city: "Sarajevo", state: null, postal_code: "71000", country: "BA", phone: null, email: null },
+        timezone: "Europe/Sarajevo",
+        tax: { type: "none" },
+        invoicing: { type: "none" },
+      },
+    },
+    sales_channel: { id: id.channel, key: "desk" },
+  });
+
+  writeClinic();
+  const files = readdirSync(join(cwd, "arky"), { recursive: true }).filter((name) => name.endsWith(".json")).length;
+  const planned = await run(["apply", "--space-id", id.space, "--dry-run"]);
+  assert.equal(planned.created.length + planned.updated.length, files, JSON.stringify(planned));
+  await run(["apply", "--space-id", id.space]);
+  const again = await run(["apply", "--space-id", id.space]);
+  assert.deepEqual([again.created, again.updated], [[], []], JSON.stringify(again));
+
+  await send("identities create", { space_id: id.space, id: id.patient });
+  const from = Date.now() + day;
+  const availability = await run([
+    "booking-service", "get-availability", "--space-id", id.space, "--booking-service-id", id.service, "--location-id", id.location,
+    "--from", String(from), "--to", String(from + 2 * day),
+  ]);
+  const slot = availability.booking_resources[0].days.flatMap(({ slots }) => slots)[0];
+  assert.equal(slot.to - slot.from, 30 * minute);
+
+  const cart = await send("cart create", {
+    space_id: id.space,
+    id: id.cart,
+    identity_id: id.patient,
+    buyer: { type: "identity" },
+    sales_channel_id: id.channel,
+    market_id: id.market,
+    lines: [
+      {
+        id: id.line,
+        price_id: id.price,
+        type: { type: "booking", booking_offering_id: id.offering, location_id: id.location, requested_interval: { from: slot.from, to: slot.to }, guests: 1, picks: slot.picks },
+      },
+    ],
+  });
+
+  const first = await run(["cart", "quote", "--space-id", id.space, "--id", id.cart, "--language", "bs"]);
+  assert.deepEqual(first.lines[0].forms.map(({ answered }) => answered), [false]);
+  await send("collection-record create", {
+    space_id: id.space,
+    id: id.form,
+    collection_id: id.intake,
+    key: "emir",
+    fields: [
+      { id: id.patientField, key: "patient", type: { type: "identity", identity_id: id.patient } },
+      { id: id.allergiesField, key: "allergies", type: { type: "text", value: "Penicilin" } },
+    ],
+  });
+
+  const quote = await run(["cart", "quote", "--space-id", id.space, "--id", id.cart, "--language", "bs"]);
+  assert.deepEqual(quote.lines[0].forms.map(({ answered }) => answered), [true]);
+  await send("cart checkout", {
+    space_id: id.space,
+    cart_id: id.cart,
+    order_id: id.order,
+    order_token: randomUUID(),
+    expected_updated_at: cart.updated_at,
+    presentation_digest: quote.presentation_digest,
+    language: "bs",
+    contact_email: null,
+    contact_name: { type: "none" },
+    payment: { type: "payment_option", payment_option_id: id.cash, return_url: null, save_payment_method: { type: "dont_save" } },
+  });
+  await send("payment record", {
+    space_id: id.space,
+    order_id: id.order,
+    fiscal_device_id: null,
+    payments: [{ id: id.payment, payment_option_id: id.cash, money: { amount: 5000, currency: "bam" }, method: { type: "cash" }, reference: null }],
+  });
+  const money = await run(["order", "get-financial-summary", "--space-id", id.space, "--id", id.order]);
+  assert.deepEqual([money.total, money.paid, money.outstanding], [5000, 5000, 0]);
+
+  const order = await run(["order", "get", "--space-id", id.space, "--id", id.order]);
+  assert.ok(JSON.stringify(order).includes(id.offering), JSON.stringify(order));
+  const booked = await run([
+    "booking-service", "get-availability", "--space-id", id.space, "--booking-service-id", id.service, "--location-id", id.location,
+    "--from", String(slot.from), "--to", String(slot.to),
+  ]);
+  assert.deepEqual(booked.booking_resources.flatMap(({ days }) => days.flatMap(({ slots }) => slots)), []);
+});
