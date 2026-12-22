@@ -1,0 +1,43 @@
+{
+  "name": "arky-cli",
+  "version": "0.1.0",
+  "description": "Arky from the command line: one command per SDK call, and a space's setup as files",
+  "type": "module",
+  "bin": {
+    "arky": "dist/arky.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "prebuild": "npm run generate",
+    "build": "tsup",
+    "check": "npm run generate && tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "test:connected": "npm run build && node --test tests/connected/*.test.mjs",
+    "prepare": "npm run build"
+  },
+  "keywords": [
+    "arky",
+    "cli"
+  ],
+  "author": "0xDjole",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0xDjole/arky-cli.git"
+  },
+  "dependencies": {
+    "arky-sdk": "0.35.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.3"
+  }
+}
