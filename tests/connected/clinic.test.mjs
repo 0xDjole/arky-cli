@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { after, before } from "node:test";
@@ -14,7 +14,7 @@ const cwd = emptyDirectory();
 const id = Object.fromEntries(
   [
     "space", "market", "channel", "location", "tax", "service", "doctor", "offering", "rule", "price", "cash",
-    "intake", "patientField", "allergiesField", "visitors", "bookRule", "patient", "cart", "line", "order", "form", "payment",
+    "intake", "patientField", "allergiesField", "patient", "cart", "line", "order", "form", "payment",
   ].map((name) => [name, randomUUID()]),
 );
 let server;
@@ -33,7 +33,7 @@ function file(path, value) {
   writeFileSync(full, JSON.stringify(value, null, 2));
 }
 
-function writeClinic() {
+function writeClinic(visitor) {
   const always = { type: "always" };
   const active = { type: "active" };
   const weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
@@ -114,24 +114,43 @@ function writeClinic() {
     status: active,
     schema: [
       { id: id.patientField, key: "patient", label: { bs: "Pacijent" }, type: { type: "identity", required: true, unique: true, on_delete: "delete_record" } },
-      { id: id.allergiesField, key: "allergies", label: { bs: "Alergije" }, type: { type: "text", required: true, unique: false } },
+      { id: id.allergiesField, key: "allergies", label: { bs: "Alergije" }, type: { type: "text", required: true } },
     ],
   });
-  file("access/patients.json", {
-    id: id.visitors,
-    key: "patients",
-    conditions: [],
-    rules: [
-      {
-        id: id.bookRule,
-        type: {
-          type: "book_services",
-          services: { type: "all" },
-          conditions: [],
-          forms: [{ type: "required_once", collection_id: id.intake, link_field_id: id.patientField }],
-        },
-      },
-    ],
+  const forms = [{ type: "required_once", collection_id: id.intake, link_field_id: id.patientField }];
+  file("access/visitor.json", {
+    id: visitor.id,
+    key: visitor.key,
+    conditions: visitor.conditions,
+    rules: visitor.rules.map((rule) => ({ id: rule.id, type: rule.type.type === "book_services" ? { ...rule.type, forms } : rule.type })),
+  });
+}
+
+async function signIn(email, options = {}) {
+  const network = server.settings.PUBLIC_ARKY_SPACE_ID;
+  await run(["login", "--space-id", network, "--email", email], options);
+  const step = await run(["login", "--code", await emailCode({ settings: server.settings, email })], options);
+  if (step.pin_needed) await run(["login", "--pin", "4821"], options);
+}
+
+async function giveStarterPlan() {
+  const { PUBLIC_ARKY_SPACE_ID: network, PUBLIC_ARKY_STARTER_OFFERING_ID: offering, PUBLIC_ARKY_STARTER_PLAN_ID: starter, TEST_ADMIN_EMAIL: email } = server.settings;
+  const platform = { home: emptyDirectory() };
+  await signIn(email, platform);
+  const plan = await run(["access-offering", "get-plan", "--space-id", network, "--offering-id", offering, "--id", starter], platform);
+  const clinic = await run(["space", "get", "--id", id.space], platform);
+  await run(["subscription", "assign", "--input", "-"], {
+    ...platform,
+    input: JSON.stringify({
+      space_id: network,
+      id: randomUUID(),
+      offering_id: offering,
+      plan_id: starter,
+      access_id: plan.access_id,
+      subject: { type: "identity", identity_id: clinic.type.identity_id },
+      target: { type: "space", target_space_id: id.space },
+      access_end: { type: "never" },
+    }),
   });
 }
 
@@ -145,9 +164,7 @@ after(async () => {
 
 test("a clinic is set up from files, takes a booking with its form and gets paid", async () => {
   const email = `clinic-${Date.now()}@example.com`;
-  await run(["login", "--space-id", server.settings.PUBLIC_ARKY_SPACE_ID, "--email", email]);
-  const code = await run(["login", "--code", await emailCode({ settings: server.settings, email })]);
-  if (code.pin_needed) await run(["login", "--pin", "4821"]);
+  await signIn(email);
 
   await send("space create", {
     id: id.space,
@@ -168,8 +185,9 @@ test("a clinic is set up from files, takes a booking with its form and gets paid
     },
     sales_channel: { id: id.channel, key: "desk" },
   });
+  await giveStarterPlan();
 
-  writeClinic();
+  writeClinic(await run(["access", "get-by-key", "--space-id", id.space, "--key", "visitor"]));
   const files = readdirSync(join(cwd, "arky"), { recursive: true }).filter((name) => name.endsWith(".json")).length;
   const planned = await run(["apply", "--space-id", id.space, "--dry-run"]);
   assert.equal(planned.created.length + planned.updated.length, files, JSON.stringify(planned));
@@ -186,7 +204,7 @@ test("a clinic is set up from files, takes a booking with its form and gets paid
   const slot = availability.booking_resources[0].days.flatMap(({ slots }) => slots)[0];
   assert.equal(slot.to - slot.from, 30 * minute);
 
-  const cart = await send("cart create", {
+  const { cart } = await send("cart create", {
     space_id: id.space,
     id: id.cart,
     identity_id: id.patient,
@@ -221,7 +239,7 @@ test("a clinic is set up from files, takes a booking with its form and gets paid
     space_id: id.space,
     cart_id: id.cart,
     order_id: id.order,
-    order_token: randomUUID(),
+    order_token: `arky_ot_${randomBytes(32).toString("base64url")}`,
     expected_updated_at: cart.updated_at,
     presentation_digest: quote.presentation_digest,
     language: "bs",
@@ -244,5 +262,5 @@ test("a clinic is set up from files, takes a booking with its form and gets paid
     "booking-service", "get-availability", "--space-id", id.space, "--booking-service-id", id.service, "--location-id", id.location,
     "--from", String(slot.from), "--to", String(slot.to),
   ]);
-  assert.deepEqual(booked.booking_resources.flatMap(({ days }) => days.flatMap(({ slots }) => slots)), []);
+  assert.deepEqual(booked.booking_resources.flatMap(({ days }) => days.flatMap(({ slots }) => slots.map(({ spots }) => spots))), [0]);
 });
