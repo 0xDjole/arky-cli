@@ -195,13 +195,13 @@ const indexPart: Part = {
   },
 };
 
-const elementFields = ["id", "layout_id", "key", "type", "booking_resource_ids"];
+const elementFields = ["id", "layout_id", "key", "type"];
 
 const layoutElementPart: Part = {
   name: "layout-element",
   owner: { part: "layout", field: "layout_id" },
   sent: () => Object.fromEntries(elementFields.map((name) => [name, "any"])),
-  changeable: () => ["key", "type", "booking_resource_ids"],
+  changeable: () => ["key", "type"],
   list: (space, scope) => space.all("layout element find", scope),
   async current(space, { id, key, layout_id }) {
     if (key !== undefined) {
@@ -217,8 +217,8 @@ const layoutElementPart: Part = {
     await space.send("layout element save", { layout_id, changes: [{ action: "create", ...element }] });
     return { layout_id, ...element };
   },
-  update(space, { layout_id, ...content }, { id, key, type, booking_resource_ids, updated_at }) {
-    const change = { action: "update", key, type, booking_resource_ids, ...content, id, expected_updated_at: updated_at };
+  update(space, { layout_id, ...content }, { id, key, type, updated_at }) {
+    const change = { action: "update", key, type, ...content, id, expected_updated_at: updated_at };
     return space.send("layout element save", { layout_id, changes: [change] });
   },
 };

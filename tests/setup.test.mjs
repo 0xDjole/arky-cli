@@ -296,7 +296,7 @@ test("a file without an id finds its variant, plan, element, inbox and message r
   const product = { ...stamps, id: "66666666-6666-4666-8666-666666666661", key: "crown" };
   const offering = { ...stamps, id: "66666666-6666-4666-8666-666666666663", key: "club" };
   const layout = { ...stamps, id: "66666666-6666-4666-8666-666666666665", key: "ground-floor" };
-  const seat = { type: { type: "seat" }, booking_resource_ids: [marketId] };
+  const seat = { type: { type: "seat" } };
   const rows = {
     products: [product],
     "product-variants": [{ ...stamps, id: "66666666-6666-4666-8666-666666666662", product_id: product.id, key: "small" }],
@@ -320,16 +320,23 @@ test("a file without an id finds its variant, plan, element, inbox and message r
     assert.deepEqual(found.answer, { dry_run: false, created: [], updated: [], unchanged: 5, hidden: [] });
     assert.equal(writes.length, 0);
 
-    save(directory, "arky/layout-element/ground-floor/chair-1.json", { layout_id: layout.id, key: "chair-1", booking_resource_ids: [] });
+    save(directory, "arky/layout-element/ground-floor/chair-1.json", { layout_id: layout.id, key: "chair-1", type: { type: "bench" } });
     save(directory, "arky/layout-element/ground-floor/chair-2.json", { layout_id: layout.id, key: "chair-2", ...seat });
     const placed = await arky(["apply", "--space-id", spaceId], options);
     assert.equal(placed.status, 0, JSON.stringify(placed.error));
     assert.deepEqual(placed.answer.created, ["arky/layout-element/ground-floor/chair-2.json"]);
-    assert.deepEqual(placed.answer.updated, [{ file: "arky/layout-element/ground-floor/chair-1.json", fields: ["booking_resource_ids"] }]);
+    assert.deepEqual(placed.answer.updated, [{ file: "arky/layout-element/ground-floor/chair-1.json", fields: ["type.type"] }]);
     const [moved, added] = rows["layout-elements"];
-    assert.deepEqual([moved.booking_resource_ids, moved.type], [[], seat.type]);
+    assert.deepEqual([moved.key, moved.type], ["chair-1", { type: "bench" }]);
     assert.match(added.id, /^[0-9a-f-]{36}$/);
     assert.equal(added.layout_id, layout.id);
+
+    save(directory, "arky/layout-element/ground-floor/chair-1.json", { id: moved.id, layout_id: layout.id, key: "bench-1" });
+    const renamed = await arky(["apply", "--space-id", spaceId], options);
+    assert.equal(renamed.status, 0, JSON.stringify(renamed.error));
+    assert.deepEqual(renamed.answer.updated, [{ file: "arky/layout-element/ground-floor/chair-1.json", fields: ["key"] }]);
+    const [bench] = rows["layout-elements"];
+    assert.deepEqual([bench.id, bench.key, bench.type], [moved.id, "bench-1", { type: "bench" }]);
   });
 });
 
