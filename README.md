@@ -63,6 +63,8 @@ The answer is always JSON on standard output. A failure is JSON on standard erro
 
 The tool never waits for an answer.
 
+Work that Arky could not finish, such as a message or a payment report, stands in `arky jobs find`. Try one again with `arky jobs retry` or drop it with `arky jobs dismiss`.
+
 ## Setup as files
 
 ```sh
@@ -72,8 +74,8 @@ arky apply --space-id <space_id>                # sends it
 ```
 
 - One file holds one item: `arky/market/bih.json`, `arky/booking-service/checkup.json`.
-- What belongs to another item stands in a folder with its name: `arky/zone/bih/sarajevo.json` is a zone of the market `bih`, `arky/product-variant/crown/<id>.json` a variant of the product `crown`.
-- A file is matched by its `key`, or by its `id` when that kind of item has no key. A zone is matched by its `market_id` and `key`, because every market can have a zone with the same key.
+- What belongs to another item stands in a folder with its name: `arky/zone/bih/sarajevo.json` is a zone of the market `bih`, `arky/product-variant/crown/small.json` a variant of the product `crown`.
+- A file is matched by its `key`, or by its `id` when that kind of item has no key. What belongs to another item, such as a zone, a variant or a plan, is matched within that item, because every market can have a zone with the same key.
 - A file says only what it holds. A field you leave out is not compared and stays as it is.
 - Items are created in the order they need each other. Name another item by its `id`.
 - Applying the same files twice changes nothing. Nothing is ever deleted: use `arky market delete`.
@@ -81,7 +83,9 @@ arky apply --space-id <space_id>                # sends it
 - An index is matched by its `key`. A changed index is built anew and takes over when it is ready.
 - Records can hold personal data, so they are left out unless you name their collections: `arky pull --space-id <space_id> --records service-text,product-text`.
 - Lists come from the space's indexes. `unlisted` in the answer of `arky pull` names what has no index yet.
-- Items with a secret, such as webhooks and card providers, are listed in `skipped`. Arky never shows the secret again.
+- Items with a secret, such as webhooks, are listed in `skipped`. Arky never shows the secret again.
+- A card payment names its login by `provider_id` and a Croatian or online fiscal device does the same, so connect the login first with `arky provider connect-…`, for example `arky provider connect-monri`. The login itself is never saved as a file.
+- An experiment is created as a draft. Start it with `arky experiments start`.
 
 ## Work on this tool
 

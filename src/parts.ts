@@ -87,29 +87,47 @@ interface ItemCalls {
   get: string;
   getByKey?: string;
   create: string;
+  createByType?: Record<string, string>;
   update: string;
 }
 
-function itemPart(name: string, calls: ItemCalls, listed: { index?: string; filter?: Input; owner?: Part["owner"] }): Part {
-  const { index, filter, owner } = listed;
-  const { getByKey } = calls;
+interface Listed {
+  index?: string;
+  filter?: Input;
+  owner?: Part["owner"];
+  kept?: (item: Input) => boolean;
+  asSent?: (item: Input) => Input;
+}
+
+function itemPart(name: string, calls: ItemCalls, listed: Listed): Part {
+  const { index, filter, owner, kept = () => true, asSent = (item) => item } = listed;
+  const { getByKey, createByType = {} } = calls;
+  const read = async (space: Space, words: string, content: Input) => {
+    const found = await space.read(words, taken(words, content));
+    return found && asSent(found);
+  };
   return {
     name,
     owner,
     index,
-    sent: () => fieldsOf(calls.create, calls.update),
+    sent() {
+      const fields = fieldsOf(calls.create, ...Object.values(createByType), calls.update);
+      const types = Object.keys(createByType);
+      return types.length ? { ...fields, type: { cases: [fields.type as Shape, { values: types }] } } : fields;
+    },
     changeable: () => Object.keys(fieldsOf(calls.update)),
-    list: (space, scope) => space.all(calls.find, { ...scope, ...filter }),
+    list: async (space, scope) => (await space.all(calls.find, { ...scope, ...filter })).filter(kept).map(asSent),
     async current(space, content) {
       if (getByKey && content.key !== undefined) {
-        const found = await space.read(getByKey, taken(getByKey, content));
+        const found = await read(space, getByKey, content);
         if (found || content.id === undefined) return found;
       }
       if (content.id === undefined) throw new UsageError('needs an "id", so that applying it again finds the same item');
-      return space.read(calls.get, taken(calls.get, content));
+      return read(space, calls.get, content);
     },
     async create(space, content) {
-      return (await space.send(calls.create, { id: crypto.randomUUID(), ...taken(calls.create, content) })) as Input;
+      const words = createByType[String(content.type)] ?? calls.create;
+      return asSent((await space.send(words, { id: crypto.randomUUID(), ...taken(words, content) })) as Input);
     },
     update(space, content, current) {
       const input: Input = { id: current.id };
@@ -177,43 +195,80 @@ const indexPart: Part = {
   },
 };
 
-const elementFields = ["id", "layout_id", "key", "type", "links"];
+const elementFields = ["id", "layout_id", "key", "type", "booking_resource_ids"];
 
 const layoutElementPart: Part = {
   name: "layout-element",
   owner: { part: "layout", field: "layout_id" },
   sent: () => Object.fromEntries(elementFields.map((name) => [name, "any"])),
-  changeable: () => ["key", "type", "links"],
+  changeable: () => ["key", "type", "booking_resource_ids"],
   list: (space, scope) => space.all("layout element find", scope),
-  async current(space, content) {
-    if (content.id === undefined) throw new UsageError('needs an "id", so that applying it again finds the same item');
-    const elements = await space.all("layout element find", { layout_id: content.layout_id });
-    return elements.find(({ id }) => id === content.id);
+  async current(space, { id, key, layout_id }) {
+    if (key !== undefined) {
+      const found = await space.read("layout element get-by-key", { layout_id, key });
+      if (found || id === undefined) return found;
+    }
+    if (id === undefined) throw new UsageError('needs a "key" or an "id", so that applying it again finds the same item');
+    const elements = await space.all("layout element find", { layout_id });
+    return elements.find((element) => element.id === id);
   },
   async create(space, { layout_id, ...content }) {
-    await space.send("layout element save", { layout_id, changes: [{ action: "create", ...content }] });
-    return { layout_id, ...content };
+    const element = { id: crypto.randomUUID(), ...content };
+    await space.send("layout element save", { layout_id, changes: [{ action: "create", ...element }] });
+    return { layout_id, ...element };
   },
-  update(space, { layout_id, ...content }, current) {
-    const change = { action: "update", id: current.id, key: current.key, type: current.type, links: current.links, ...content };
-    return space.send("layout element save", { layout_id, changes: [{ ...change, expected_updated_at: current.updated_at }] });
+  update(space, { layout_id, ...content }, { id, key, type, booking_resource_ids, updated_at }) {
+    const change = { action: "update", key, type, booking_resource_ids, ...content, id, expected_updated_at: updated_at };
+    return space.send("layout element save", { layout_id, changes: [change] });
   },
 };
+
+function paymentOptionAsSent(option: Input): Input {
+  const { type, provider_id, saved_card_terms = null } = option.type as Input;
+  return { ...option, type, saved_card_terms, ...(provider_id ? { provider_id } : {}) };
+}
+
+function experimentAsSent(experiment: Input): Input {
+  const variants = experiment.variants as { key: string; allocation_bps: number }[];
+  return { ...experiment, variants: Object.fromEntries(variants.map(({ key, allocation_bps }) => [key, allocation_bps])) };
+}
 
 export const parts: Part[] = [
   indexPart,
   keyed("collection", "collections"),
   keyed("tax-category", "tax_categories"),
-  keyed("payment-option", "payment_options"),
+  itemPart(
+    "payment-option",
+    {
+      find: "payment-option find",
+      get: "payment-option get",
+      getByKey: "payment-option get-by-key",
+      create: "payment-option create",
+      createByType: { stripe: "payment-option create-stripe", monri: "payment-option create-monri" },
+      update: "payment-option update",
+    },
+    { index: "payment_options", asSent: paymentOptionAsSent },
+  ),
   keyed("market", "markets"),
   keyed("sales-channel", "sales_channels"),
   keyed("zone", "zones", { part: "market", field: "market_id" }),
   keyed("location", "locations"),
+  itemPart(
+    "fiscal-device",
+    {
+      find: "fiscal-device find",
+      get: "fiscal-device get",
+      getByKey: "fiscal-device get-by-key",
+      create: "fiscal-device create",
+      update: "fiscal-device rename",
+    },
+    { index: "fiscal_devices", kept: (device) => device.status !== "archived" },
+  ),
   keyed("shipping-profile", "shipping_profiles"),
   keyed("shipping-method", "shipping_methods"),
   keyed("inventory-item", "inventory_items"),
   keyed("product", "products"),
-  identified("product-variant", "product_variants", { part: "product", field: "product_id" }),
+  keyed("product-variant", "product_variants", { part: "product", field: "product_id" }),
   keyed("booking-service", "booking_services"),
   keyed("booking-resource", "booking_resources"),
   keyed("booking-offering", "booking_offerings"),
@@ -225,16 +280,28 @@ export const parts: Part[] = [
     {
       find: "access-offering find-plans",
       get: "access-offering get-plan",
+      getByKey: "access-offering get-plan-by-key",
       create: "access-offering create-plan",
       update: "access-offering update-plan",
     },
-    { filter: { status: "active" }, owner: { part: "access-offering", field: "offering_id" } },
+    { filter: { status: "active" }, owner: { part: "access-offering", field: "access_offering_id" } },
   ),
   identified("price"),
   keyed("promotion", "promotions"),
   identified("promotion-code", "promotion_codes"),
-  identified("inbox", "inboxes"),
-  identified("message-rule", "message_rules"),
+  itemPart(
+    "experiment",
+    {
+      find: "experiments find",
+      get: "experiments get",
+      getByKey: "experiments get-by-key",
+      create: "experiments create",
+      update: "experiments update",
+    },
+    { index: "experiments", asSent: experimentAsSent },
+  ),
+  keyed("inbox", "inboxes"),
+  keyed("message-rule", "message_rules"),
   keyed("layout", "layouts"),
   layoutElementPart,
   itemPart(

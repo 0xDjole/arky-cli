@@ -4,7 +4,29 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { arky, emptyDirectory, spaceId, startServer } from "./helpers/arky.mjs";
 
-const lists = ["zones", "markets", "products", "product_variants", "tax_categories", "message_rules", "collections"];
+const lists = [
+  "zones", "markets", "products", "product_variants", "tax_categories", "message_rules", "collections", "payment_options", "fiscal_devices",
+  "experiments", "access_offerings", "layouts", "inboxes",
+];
+
+const ownedRoutes = [
+  { owner: "products", part: "variants", name: "product-variants", field: "product_id" },
+  { owner: "access-offerings", part: "plans", name: "access-plans", field: "access_offering_id" },
+  { owner: "layouts", part: "elements", name: "layout-elements", field: "layout_id" },
+];
+
+const stored = {
+  "payment-options"({ type, provider_id, saved_card_terms, ...body }, card, known) {
+    const kept = known?.type ?? (card ? { type: card, provider_id, environment: "test" } : { type });
+    return { ...body, type: saved_card_terms ? { ...kept, saved_card_terms } : kept };
+  },
+  "fiscal-devices": (body) => ({ status: "active", ready: true, ...body }),
+  experiments: ({ variants, ...body }) => ({
+    status: { type: "draft" },
+    ...body,
+    variants: Object.entries(variants).map(([key, allocation_bps]) => ({ id: `variant-${key}`, key, allocation_bps })),
+  }),
+};
 
 function rowsServer(rows, listed) {
   const writes = [];
@@ -12,8 +34,12 @@ function rowsServer(rows, listed) {
   const matches = (row, wanted) => Object.entries(wanted).every(([field, value]) => !field.endsWith("_id") || row[field] === value);
   let clock = 1000;
   const answer = ({ method, path, body }) => {
-    const [, , , , name, ...rest] = path.split("?")[0].split("/");
-    const asked = Object.fromEntries(new URL(path, "http://arky").searchParams);
+    const [, , , , first, ...others] = path.split("?")[0].split("/");
+    const owned = ownedRoutes.find(({ owner, part }) => owner === first && part === others[1]);
+    const name = owned?.name ?? first;
+    const rest = owned ? others.slice(2) : others;
+    const scope = owned ? { [owned.field]: others[0] } : {};
+    const asked = { ...Object.fromEntries(new URL(path, "http://arky").searchParams), ...scope };
     if (name === "indexes" && rest[0] === "available") {
       const { target, collection_id: _collection, ...unknown } = asked;
       if (Object.keys(unknown).length) return refused(400, `Unknown field ${Object.keys(unknown)}`);
@@ -29,18 +55,24 @@ function rowsServer(rows, listed) {
       return row ? { body: row } : refused(404, "Not found");
     }
     clock += 1;
-    writes.push({ method, name, body });
-    if (method === "POST") {
+    const save = (sent, card) => {
+      const { expected_updated_at, action: _action, ...changed } = sent;
+      const known = table.find(({ id }) => id === (sent.id ?? rest[0]));
+      if (known && expected_updated_at !== known.updated_at) return refused(409, "Changed");
+      const shape = stored[name] ?? ((row) => row);
+      if (known) return { body: Object.assign(known, shape(changed, card, known), { updated_at: clock }) };
       const status = name === "indexes" ? { status: { type: "queued" } } : {};
-      const row = { space_id: spaceId, ...status, ...body, created_at: clock, updated_at: clock };
+      const row = { space_id: spaceId, ...status, ...scope, ...shape(changed, card), created_at: clock, updated_at: clock };
       table.push(row);
       return { body: row };
+    };
+    if (rest[0] === "save") {
+      writes.push(...body.changes.map((change) => ({ method, name, body: change })));
+      const answers = body.changes.map((change) => save(change));
+      return answers.find(({ status }) => status) ?? { body: answers.map(({ body: row }) => row) };
     }
-    const row = table.find(({ id }) => id === rest[0]);
-    if (body.expected_updated_at !== row.updated_at) return { status: 409, body: { message: "Changed", error: "CONFLICT", status_code: 409, validation_errors: [] } };
-    const { expected_updated_at: _expected, ...changed } = body;
-    Object.assign(row, changed, { updated_at: clock });
-    return { body: row };
+    writes.push({ method, name, path: rest.join("/"), body });
+    return save(body, method === "POST" ? rest[0] : undefined);
   };
   return { answer, writes };
 }
@@ -166,6 +198,138 @@ test("two markets keep their own zone with the same key, and a variant stands un
     assert.equal(applied.answer.unchanged, 5);
     assert.equal(writes.length, 1);
     assert.deepEqual(rows.zones.map(({ areas }) => areas[0].country), ["ba", "ca"]);
+  });
+});
+
+const providerId = "88888888-8888-4888-8888-888888888881";
+const locationId = "88888888-8888-4888-8888-888888888882";
+const terms = { type: "enabled", terms: { bs: "Kartica ostaje sačuvana." } };
+const newShop = {
+  "payment-option/card.json": {
+    id: "33333333-3333-4333-8333-333333333331",
+    key: "card",
+    type: "stripe",
+    status: "active",
+    saved_card_terms: terms,
+    provider_id: providerId,
+  },
+  "payment-option/cash.json": { id: "33333333-3333-4333-8333-333333333332", key: "cash", type: "manual", status: "active", saved_card_terms: null },
+  "fiscal-device/desk.json": {
+    id: "33333333-3333-4333-8333-333333333333",
+    location_id: locationId,
+    key: "desk",
+    type: { type: "croatia_cis", provider_id: providerId, premises_mark: "POSL1", device_mark: "1" },
+  },
+  "experiment/title.json": {
+    id: "33333333-3333-4333-8333-333333333334",
+    key: "title",
+    goal_action_key: "signup",
+    attribution_window: 1_209_600_000,
+    variants: { control: 5000, guided: 5000 },
+  },
+};
+
+test("card payments, fiscal devices and experiments go into an empty space and come back as the same files", async () => {
+  const rows = {};
+  await withRows(rows, async ({ url, writes }) => {
+    const directory = emptyDirectory();
+    const options = { url, cwd: directory };
+    for (const [file, content] of Object.entries(newShop)) save(directory, `arky/${file}`, content);
+    const first = await arky(["apply", "--space-id", spaceId], options);
+    assert.equal(first.status, 0, JSON.stringify(first.error));
+    assert.equal(first.answer.created.length, 4);
+    const card = writes.find(({ body }) => body.key === "card");
+    assert.equal(card.path, "stripe");
+    assert.deepEqual(card.body, {
+      provider_id: providerId,
+      id: newShop["payment-option/card.json"].id,
+      key: "card",
+      status: "active",
+      saved_card_terms: terms,
+    });
+    assert.deepEqual(writes.find(({ body }) => body.key === "cash").body, { id: rows["payment-options"][1].id, key: "cash", type: "manual", status: "active" });
+
+    const again = await arky(["apply", "--space-id", spaceId], options);
+    assert.deepEqual(again.answer, { dry_run: false, created: [], updated: [], unchanged: 4, hidden: [] });
+    assert.equal(writes.length, 4);
+
+    rows["fiscal-devices"].push({ ...rows["fiscal-devices"][0], id: "33333333-3333-4333-8333-333333333335", key: "old-desk", status: "archived" });
+    const copy = emptyDirectory();
+    const pulled = await arky(["pull", "--space-id", spaceId], { url, cwd: copy });
+    assert.equal(pulled.status, 0, JSON.stringify(pulled.error));
+    assert.deepEqual(pulled.answer.saved, { "payment-option": 2, "fiscal-device": 1, experiment: 1 });
+    for (const [file, content] of Object.entries(newShop)) assert.deepEqual(JSON.parse(readFileSync(join(copy, "arky", file), "utf8")), content);
+  });
+});
+
+test("a card payment keeps its login, a device can be renamed, and an experiment shares its visitors anew", async () => {
+  const rows = {};
+  await withRows(rows, async ({ url, writes }) => {
+    const directory = emptyDirectory();
+    const options = { url, cwd: directory };
+    for (const [file, content] of Object.entries(newShop)) save(directory, `arky/${file}`, content);
+    await arky(["apply", "--space-id", spaceId], options);
+    const { saved_card_terms: _terms, ...card } = newShop["payment-option/card.json"];
+    save(directory, "arky/payment-option/card.json", { ...card, status: "disabled" });
+    save(directory, "arky/fiscal-device/desk.json", { ...newShop["fiscal-device/desk.json"], key: "front-desk" });
+    save(directory, "arky/experiment/title.json", { ...newShop["experiment/title.json"], variants: { control: 2000, guided: 8000 } });
+    const changed = await arky(["apply", "--space-id", spaceId], options);
+    assert.equal(changed.status, 0, JSON.stringify(changed.error));
+    assert.deepEqual(changed.answer.updated, [
+      { file: "arky/payment-option/card.json", fields: ["status"] },
+      { file: "arky/fiscal-device/desk.json", fields: ["key"] },
+      { file: "arky/experiment/title.json", fields: ["variants.control", "variants.guided"] },
+    ]);
+    const sent = writes.filter(({ method }) => method === "PUT").map(({ body: { expected_updated_at: _version, ...body } }) => body);
+    assert.deepEqual(sent[0], { status: "disabled", saved_card_terms: terms });
+    assert.deepEqual(sent[1], { key: "front-desk" });
+    assert.deepEqual(sent[2].variants, { control: 2000, guided: 8000 });
+
+    save(directory, "arky/payment-option/card.json", { ...card, status: "disabled", provider_id: locationId });
+    const moved = await arky(["apply", "--space-id", spaceId], options);
+    assert.equal(moved.status, 2);
+    assert.match(moved.error.error.message, /provider_id cannot change/);
+  });
+});
+
+test("a file without an id finds its variant, plan, element, inbox and message rule by key", async () => {
+  const product = { ...stamps, id: "66666666-6666-4666-8666-666666666661", key: "crown" };
+  const offering = { ...stamps, id: "66666666-6666-4666-8666-666666666663", key: "club" };
+  const layout = { ...stamps, id: "66666666-6666-4666-8666-666666666665", key: "ground-floor" };
+  const seat = { type: { type: "seat" }, booking_resource_ids: [marketId] };
+  const rows = {
+    products: [product],
+    "product-variants": [{ ...stamps, id: "66666666-6666-4666-8666-666666666662", product_id: product.id, key: "small" }],
+    "access-offerings": [offering],
+    "access-plans": [{ ...stamps, id: "66666666-6666-4666-8666-666666666664", access_offering_id: offering.id, key: "monthly", position: 0 }],
+    layouts: [layout],
+    "layout-elements": [{ ...stamps, id: "66666666-6666-4666-8666-666666666666", layout_id: layout.id, key: "chair-1", ...seat }],
+    inboxes: [{ ...stamps, id: "66666666-6666-4666-8666-666666666667", key: "support" }],
+    "message-rules": [{ ...stamps, id: "66666666-6666-4666-8666-666666666668", key: "receipt" }],
+  };
+  await withRows(rows, async ({ url, writes }) => {
+    const directory = emptyDirectory();
+    const options = { url, cwd: directory };
+    save(directory, "arky/product-variant/crown/small.json", { product_id: product.id, key: "small" });
+    save(directory, "arky/access-plan/club/monthly.json", { access_offering_id: offering.id, key: "monthly", position: 0 });
+    save(directory, "arky/layout-element/ground-floor/chair-1.json", { layout_id: layout.id, key: "chair-1", ...seat });
+    save(directory, "arky/inbox/support.json", { key: "support" });
+    save(directory, "arky/message-rule/receipt.json", { key: "receipt" });
+    const found = await arky(["apply", "--space-id", spaceId], options);
+    assert.equal(found.status, 0, JSON.stringify(found.error));
+    assert.deepEqual(found.answer, { dry_run: false, created: [], updated: [], unchanged: 5, hidden: [] });
+    assert.equal(writes.length, 0);
+
+    save(directory, "arky/layout-element/ground-floor/chair-1.json", { layout_id: layout.id, key: "chair-1", booking_resource_ids: [] });
+    save(directory, "arky/layout-element/ground-floor/chair-2.json", { layout_id: layout.id, key: "chair-2", ...seat });
+    const placed = await arky(["apply", "--space-id", spaceId], options);
+    assert.equal(placed.status, 0, JSON.stringify(placed.error));
+    assert.deepEqual(placed.answer.created, ["arky/layout-element/ground-floor/chair-2.json"]);
+    assert.deepEqual(placed.answer.updated, [{ file: "arky/layout-element/ground-floor/chair-1.json", fields: ["booking_resource_ids"] }]);
+    const [moved, added] = rows["layout-elements"];
+    assert.deepEqual([moved.booking_resource_ids, moved.type], [[], seat.type]);
+    assert.match(added.id, /^[0-9a-f-]{36}$/);
+    assert.equal(added.layout_id, layout.id);
   });
 });
 

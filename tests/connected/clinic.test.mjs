@@ -37,7 +37,7 @@ function writeClinic(visitor) {
   const always = { type: "always" };
   const active = { type: "active" };
   const weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
-  const window = { location_id: id.location, from: 8 * hour, to: 16 * hour };
+  const openHours = { location_id: id.location, windows: [{ from: 8 * hour, to: 16 * hour }] };
   file("location/main.json", {
     id: id.location,
     key: "main",
@@ -49,6 +49,7 @@ function writeClinic(visitor) {
     id: id.tax,
     key: "health",
     rules: [{ id: randomUUID(), areas: [{ type: "country", country: "BA" }], treatment: { type: "exempt", reason: "Health care" }, schedule: always }],
+    status: active,
   });
   file("payment-option/cash.json", { id: id.cash, key: "cash", type: "manual", status: "active" });
   file("booking-service/checkup.json", {
@@ -69,7 +70,7 @@ function writeClinic(visitor) {
     capacity: { type: "hard", units: 1 },
     schedule: {
       timezone: "Europe/Sarajevo",
-      weekly_availability: Object.fromEntries(weekdays.map((name) => [name, [window]])),
+      weekly_availability: Object.fromEntries(weekdays.map((name) => [name, [openHours]])),
       date_overrides: {},
       time_off: [],
       daily_limits: [],
@@ -99,7 +100,7 @@ function writeClinic(visitor) {
     id: id.price,
     tier: "standard",
     market_id: id.market,
-    target: { type: "booking_offering_per_visit", offering_id: id.offering },
+    target: { type: "booking_offering_per_visit", booking_offering_id: id.offering },
     amount: 5000,
     compare_at: { type: "none" },
     changes: [],
@@ -112,9 +113,15 @@ function writeClinic(visitor) {
     id: id.intake,
     key: "intake",
     status: active,
-    schema: [
-      { id: id.patientField, key: "patient", label: { bs: "Pacijent" }, type: { type: "identity", required: true, unique: true, on_delete: "delete_record" } },
-      { id: id.allergiesField, key: "allergies", label: { bs: "Alergije" }, type: { type: "text", required: true } },
+    fields: [
+      {
+        id: id.patientField,
+        parent: { type: "top_level" },
+        key: "patient",
+        label: { bs: "Pacijent" },
+        type: { type: "identity", required: true, unique: true, on_delete: "delete_record" },
+      },
+      { id: id.allergiesField, parent: { type: "top_level" }, key: "allergies", label: { bs: "Alergije" }, type: { type: "text", required: true } },
     ],
   });
   const forms = [{ type: "required_once", collection_id: id.intake, link_field_id: id.patientField }];
@@ -137,19 +144,19 @@ async function giveStarterPlan() {
   const { PUBLIC_ARKY_SPACE_ID: network, PUBLIC_ARKY_STARTER_OFFERING_ID: offering, PUBLIC_ARKY_STARTER_PLAN_ID: starter, TEST_ADMIN_EMAIL: email } = server.settings;
   const platform = { home: emptyDirectory() };
   await signIn(email, platform);
-  const plan = await run(["access-offering", "get-plan", "--space-id", network, "--offering-id", offering, "--id", starter], platform);
+  const plan = await run(["access-offering", "get-plan", "--space-id", network, "--access-offering-id", offering, "--id", starter], platform);
   const clinic = await run(["space", "get", "--id", id.space], platform);
   await run(["subscription", "assign", "--input", "-"], {
     ...platform,
     input: JSON.stringify({
       space_id: network,
       id: randomUUID(),
-      offering_id: offering,
-      plan_id: starter,
+      access_offering_id: offering,
+      access_plan_id: starter,
       access_id: plan.access_id,
       subject: { type: "identity", identity_id: clinic.type.identity_id },
-      target: { type: "space", target_space_id: id.space },
-      access_end: { type: "never" },
+      target: { type: "space", space_id: id.space },
+      valid_until: { type: "never" },
     }),
   });
 }
@@ -169,7 +176,7 @@ test("a clinic is set up from files, takes a booking with its form and gets paid
   await send("space create", {
     id: id.space,
     key: `clinic-${Date.now()}`,
-    type: { type: "standard", network_space_id: server.settings.PUBLIC_ARKY_SPACE_ID, owner: { type: "caller" } },
+    type: { type: "standard", network_space_id: server.settings.PUBLIC_ARKY_SPACE_ID, owner: { type: "caller" }, network_access_ids: [] },
     market: {
       id: id.market,
       key: "bih",
@@ -179,8 +186,7 @@ test("a clinic is set up from files, takes a booking with its form and gets paid
         name: "Klinika Ana",
         address: { name: null, company: "Klinika Ana", street1: "Titova 1", street2: null, city: "Sarajevo", state: null, postal_code: "71000", country: "BA", phone: null, email: null },
         timezone: "Europe/Sarajevo",
-        tax: { type: "none" },
-        invoicing: { type: "none" },
+        invoicing: { type: "none", tax: { type: "none" } },
       },
     },
     sales_channel: { id: id.channel, key: "desk" },

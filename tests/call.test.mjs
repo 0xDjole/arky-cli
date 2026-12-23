@@ -35,7 +35,7 @@ test("a record comes from a file or is piped in, and flags win over it", async (
     ({ body }) => ({ body }),
     async ({ url, requests }) => {
       const directory = emptyDirectory();
-      const record = { space_id: spaceId, id, key: "from-file", areas: [{ type: "country", country: "ba" }], market_id: id };
+      const record = { space_id: spaceId, id, key: "from-file", areas: [{ type: "country", country: "ba" }], market_id: id, status: { type: "active" } };
       const file = join(directory, "zone.json");
       writeFileSync(file, JSON.stringify(record));
       const fromFile = await arky(["zone", "create", "--input", file, "--key", "from-flag"], { url });
@@ -46,7 +46,10 @@ test("a record comes from a file or is piped in, and flags win over it", async (
       assert.equal(piped.status, 0);
       assert.equal(requests[1].body.key, "from-file");
       const asFlag = await arky(
-        ["zone", "create", `--space-id=${spaceId}`, "--id", id, "--market-id", id, "--key", "a", "--areas", JSON.stringify(record.areas)],
+        [
+          "zone", "create", `--space-id=${spaceId}`, "--id", id, "--market-id", id, "--key", "a",
+          "--areas", JSON.stringify(record.areas), "--status", JSON.stringify(record.status),
+        ],
         { url },
       );
       assert.equal(asFlag.status, 0);
