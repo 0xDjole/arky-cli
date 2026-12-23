@@ -84,4 +84,4 @@ arky apply --space-id <space_id>                # sends it
 
 ## Work on this tool
 
-`npm run build` reads the types of the installed `arky-sdk` and makes the commands from them, so there are no API types in this repository. `npm test` runs the tests. `npm run test:connected` needs a running Arky server.
+`npm run build` reads the types of the installed `arky-sdk` and makes the commands from them, so there are no API types in this repository. `npm test` runs the tests. `npm run test:connected` starts an Arky test server from `../server`, or from the folder in `ARKY_SERVER_DIR`, and runs against it.
