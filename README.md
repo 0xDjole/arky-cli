@@ -72,7 +72,8 @@ arky apply --space-id <space_id>                # sends it
 ```
 
 - One file holds one item: `arky/market/bih.json`, `arky/booking-service/checkup.json`.
-- A file is matched by its `key`, or by its `id` when that kind of item has no key.
+- What belongs to another item stands in a folder with its name: `arky/zone/bih/sarajevo.json` is a zone of the market `bih`, `arky/product-variant/crown/<id>.json` a variant of the product `crown`.
+- A file is matched by its `key`, or by its `id` when that kind of item has no key. A zone is matched by its `market_id` and `key`, because every market can have a zone with the same key.
 - A file says only what it holds. A field you leave out is not compared and stays as it is.
 - Items are created in the order they need each other. Name another item by its `id`.
 - Applying the same files twice changes nothing. Nothing is ever deleted: use `arky market delete`.

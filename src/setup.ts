@@ -29,12 +29,18 @@ export async function pull(flags: Flag[]): Promise<unknown> {
   const skipped: Input[] = [];
   const unlisted: Input[] = [];
   for (const part of parts) {
+    const records = part.name === "collection-record";
+    const shared = part.index && !records ? await space.listIndex(part.index, {}) : undefined;
+    if (part.index && !records && !shared) {
+      unlisted.push({ part: part.name, index_target: part.index });
+      continue;
+    }
     for (const owner of part.owner ? (found.get(part.owner.part) ?? []) : [undefined]) {
-      if (part.name === "collection-record" && !recordKeys.includes(String(owner?.key))) continue;
+      if (records && !recordKeys.includes(String(owner?.key))) continue;
       const scope = owner && part.owner ? { [part.owner.field]: owner.id } : {};
-      const index = part.index ? await space.listIndex(part.index, scope) : undefined;
-      if (part.index && !index) {
-        unlisted.push({ part: part.name, index_target: part.index, ...(owner ? { of: owner.key } : {}) });
+      const index = records ? await space.listIndex("records", scope) : shared;
+      if (records && !index) {
+        unlisted.push({ part: part.name, index_target: "records", of: owner?.key });
         continue;
       }
       const items = await part.list(space, { ...scope, ...(index ? { index } : {}) });

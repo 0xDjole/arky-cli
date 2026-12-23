@@ -69,6 +69,11 @@ function fieldsOf(...commands: string[]): Record<string, Shape> {
   return fields;
 }
 
+function taken(words: string, content: Input): Input {
+  const known = fieldsOf(words);
+  return Object.fromEntries(Object.entries(content).filter(([field]) => field in known));
+}
+
 export function savedContent(part: Part, item: Input): Input {
   const content: Input = {};
   for (const [name, shape] of Object.entries(part.sent())) {
@@ -88,7 +93,6 @@ interface ItemCalls {
 function itemPart(name: string, calls: ItemCalls, listed: { index?: string; filter?: Input; owner?: Part["owner"] }): Part {
   const { index, filter, owner } = listed;
   const { getByKey } = calls;
-  const scopeOf = (content: Input): Input => (owner ? { [owner.field]: content[owner.field] } : {});
   return {
     name,
     owner,
@@ -98,16 +102,14 @@ function itemPart(name: string, calls: ItemCalls, listed: { index?: string; filt
     list: (space, scope) => space.all(calls.find, { ...scope, ...filter }),
     async current(space, content) {
       if (getByKey && content.key !== undefined) {
-        const found = await space.read(getByKey, { ...scopeOf(content), key: content.key });
+        const found = await space.read(getByKey, taken(getByKey, content));
         if (found || content.id === undefined) return found;
       }
       if (content.id === undefined) throw new UsageError('needs an "id", so that applying it again finds the same item');
-      return space.read(calls.get, { ...scopeOf(content), id: content.id });
+      return space.read(calls.get, taken(calls.get, content));
     },
     async create(space, content) {
-      const known = fieldsOf(calls.create);
-      const input = Object.fromEntries(Object.entries(content).filter(([field]) => field in known));
-      return (await space.send(calls.create, { id: crypto.randomUUID(), ...input })) as Input;
+      return (await space.send(calls.create, { id: crypto.randomUUID(), ...taken(calls.create, content) })) as Input;
     },
     update(space, content, current) {
       const input: Input = { id: current.id };
@@ -132,15 +134,15 @@ function wholeValue(value: unknown, shape: Shape, field: string): unknown {
   }
 }
 
-function identified(name: string, index?: string): Part {
-  return itemPart(name, { find: `${name} find`, get: `${name} get`, create: `${name} create`, update: `${name} update` }, { index });
+function identified(name: string, index?: string, owner?: Part["owner"]): Part {
+  return itemPart(name, { find: `${name} find`, get: `${name} get`, create: `${name} create`, update: `${name} update` }, { index, owner });
 }
 
-function keyed(name: string, index: string): Part {
+function keyed(name: string, index: string, owner?: Part["owner"]): Part {
   return itemPart(
     name,
     { find: `${name} find`, get: `${name} get`, getByKey: `${name} get-by-key`, create: `${name} create`, update: `${name} update` },
-    { index },
+    { index, owner },
   );
 }
 
@@ -205,13 +207,13 @@ export const parts: Part[] = [
   keyed("payment-option", "payment_options"),
   keyed("market", "markets"),
   keyed("sales-channel", "sales_channels"),
-  keyed("zone", "zones"),
+  keyed("zone", "zones", { part: "market", field: "market_id" }),
   keyed("location", "locations"),
   keyed("shipping-profile", "shipping_profiles"),
   keyed("shipping-method", "shipping_methods"),
   keyed("inventory-item", "inventory_items"),
   keyed("product", "products"),
-  identified("product-variant", "product_variants"),
+  identified("product-variant", "product_variants", { part: "product", field: "product_id" }),
   keyed("booking-service", "booking_services"),
   keyed("booking-resource", "booking_resources"),
   keyed("booking-offering", "booking_offerings"),

@@ -4,30 +4,29 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { arky, emptyDirectory, spaceId, startServer } from "./helpers/arky.mjs";
 
-const lists = {
-  zones: "zones",
-  markets: "markets",
-  tax_categories: "tax-categories",
-  message_rules: "message-rules",
-  collections: "collections",
-};
+const lists = ["zones", "markets", "products", "product_variants", "tax_categories", "message_rules", "collections"];
 
-function rowsServer(rows) {
+function rowsServer(rows, listed) {
   const writes = [];
-  const missing = { status: 404, body: { message: "Not found", error: "NOT_FOUND", status_code: 404, validation_errors: [] } };
+  const refused = (status, message) => ({ status, body: { message, error: "REFUSED", status_code: status, validation_errors: [] } });
+  const matches = (row, wanted) => Object.entries(wanted).every(([field, value]) => !field.endsWith("_id") || row[field] === value);
   let clock = 1000;
   const answer = ({ method, path, body }) => {
     const [, , , , name, ...rest] = path.split("?")[0].split("/");
+    const asked = Object.fromEntries(new URL(path, "http://arky").searchParams);
     if (name === "indexes" && rest[0] === "available") {
-      const target = new URL(path, "http://arky").searchParams.get("target");
-      return { body: lists[target] ? [{ id: "1", key: `all-${target}`, type: "list" }] : [] };
+      const { target, collection_id: _collection, ...unknown } = asked;
+      if (Object.keys(unknown).length) return refused(400, `Unknown field ${Object.keys(unknown)}`);
+      return { body: listed.includes(target) ? [{ id: "1", key: `all-${target}`, type: "list" }] : [] };
     }
     const table = (rows[name] ??= []);
-    if (method === "POST" && rest[0] === "query") return { body: { items: table, cursor: null } };
-    if (method === "GET" && !rest.length) return { body: { items: table, cursor: null } };
+    if (method === "POST" && rest[0] === "query") return { body: { items: table.filter((row) => matches(row, body)), cursor: null } };
+    if (method === "GET" && !rest.length) return { body: { items: table.filter((row) => matches(row, asked)), cursor: null } };
     if (method === "GET") {
-      const row = rest[0] === "by-key" ? table.find(({ key }) => key === rest[1]) : table.find(({ id }) => id === rest[0]);
-      return row ? { body: row } : missing;
+      const byKey = rest[0] === "by-key";
+      if (byKey && name === "zones" && !asked.market_id) return refused(400, "Missing market_id");
+      const row = byKey ? table.find((found) => found.key === rest[1] && matches(found, asked)) : table.find(({ id }) => id === rest[0]);
+      return row ? { body: row } : refused(404, "Not found");
     }
     clock += 1;
     writes.push({ method, name, body });
@@ -57,8 +56,8 @@ function save(directory, file, content) {
   writeFileSync(join(directory, file), JSON.stringify(content));
 }
 
-async function withRows(rows, run) {
-  const { answer, writes } = rowsServer(rows);
+async function withRows(rows, run, listed = lists) {
+  const { answer, writes } = rowsServer(rows, listed);
   const server = await startServer(answer);
   try {
     await run({ url: server.url, writes });
@@ -135,8 +134,63 @@ test("a changed index is replaced by a new one, and one still being built is lef
   });
 });
 
+const stamps = { space_id: spaceId, created_at: 1, updated_at: 1 };
+const market = { ...stamps, id: marketId, key: "eu" };
+
+test("two markets keep their own zone with the same key, and a variant stands under its product", async () => {
+  const otherMarket = { ...stamps, id: "44444444-4444-4444-8444-444444444445", key: "us" };
+  const otherZone = { ...zone, id: "55555555-5555-4555-8555-555555555556", market_id: otherMarket.id, areas: [{ type: "country", country: "us" }] };
+  const product = { ...stamps, id: "66666666-6666-4666-8666-666666666661", key: "crown" };
+  const variant = { ...stamps, id: "66666666-6666-4666-8666-666666666662", product_id: product.id, key: "small" };
+  const rows = {
+    markets: [market, otherMarket],
+    zones: [zone, otherZone].map((row) => ({ ...stamps, ...row })),
+    products: [product],
+    "product-variants": [variant],
+  };
+  await withRows(rows, async ({ url, writes }) => {
+    const directory = emptyDirectory();
+    const options = { url, cwd: directory };
+    const pulled = await arky(["pull", "--space-id", spaceId], options);
+    assert.equal(pulled.status, 0, JSON.stringify(pulled.error));
+    assert.deepEqual(pulled.answer.saved, { market: 2, zone: 2, product: 1, "product-variant": 1 });
+    const read = (file) => JSON.parse(readFileSync(join(directory, file), "utf8"));
+    assert.deepEqual(read("arky/zone/eu/a-zone.json"), zone);
+    assert.deepEqual(read("arky/zone/us/a-zone.json"), otherZone);
+    assert.equal(read(`arky/product-variant/crown/${variant.key}.json`).id, variant.id);
+
+    save(directory, "arky/zone/us/a-zone.json", { ...otherZone, areas: [{ type: "country", country: "ca" }] });
+    const applied = await arky(["apply", "--space-id", spaceId], options);
+    assert.equal(applied.status, 0, JSON.stringify(applied.error));
+    assert.deepEqual(applied.answer.updated, [{ file: "arky/zone/us/a-zone.json", fields: ["areas[0].country"] }]);
+    assert.equal(applied.answer.unchanged, 5);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(rows.zones.map(({ areas }) => areas[0].country), ["ba", "ca"]);
+  });
+});
+
+test("a list without an index is named once, however many items it would belong to", async () => {
+  const collections = ["service-text", "product-text"].map((key, position) => ({
+    ...stamps,
+    id: `77777777-7777-4777-8777-77777777777${position}`,
+    key,
+  }));
+  const products = [1, 2].map((number) => ({ ...stamps, id: `66666666-6666-4666-8666-66666666667${number}`, key: `crown-${number}` }));
+  const listed = lists.filter((target) => target !== "product_variants");
+  await withRows(
+    { collections, products },
+    async ({ url }) => {
+      const pulled = await arky(["pull", "--space-id", spaceId, "--records", "service-text,product-text"], { url, cwd: emptyDirectory() });
+      assert.equal(pulled.status, 0, JSON.stringify(pulled.error));
+      const named = (part) => pulled.answer.unlisted.filter((entry) => entry.part === part);
+      assert.deepEqual(named("product-variant"), [{ part: "product-variant", index_target: "product_variants" }]);
+      assert.deepEqual(named("collection-record").map(({ of }) => of), ["service-text", "product-text"]);
+    },
+    listed,
+  );
+});
+
 test("pull saves the setup, and applying it unchanged writes nothing", async () => {
-  const stamps = { space_id: spaceId, created_at: 1, updated_at: 1 };
   const webhook = {
     ...stamps,
     id: "88888888-8888-4888-8888-888888888888",
@@ -144,22 +198,22 @@ test("pull saves the setup, and applying it unchanged writes nothing", async () 
     type: { type: "webhook", events: [], encrypted_url: "x", encrypted_headers: {}, encrypted_secret: "x" },
     status: { type: "active" },
   };
-  const rows = { zones: [{ ...stamps, ...zone }], "message-rules": [webhook] };
+  const rows = { markets: [market], zones: [{ ...stamps, ...zone }], "message-rules": [webhook] };
   await withRows(rows, async ({ url, writes }) => {
     const directory = emptyDirectory();
     save(directory, "arky/tax-category/gone.json", { key: "gone" });
     const pulled = await arky(["pull", "--space-id", spaceId], { url, cwd: directory });
     assert.equal(pulled.status, 0, JSON.stringify(pulled.error));
-    assert.deepEqual(pulled.answer.saved, { zone: 1 });
+    assert.deepEqual(pulled.answer.saved, { market: 1, zone: 1 });
     assert.deepEqual(pulled.answer.skipped, [{ part: "message-rule", item: "to-erp", field: "type" }]);
     assert.deepEqual(pulled.answer.not_in_space, ["arky/tax-category/gone.json"]);
-    assert.ok(pulled.answer.unlisted.some(({ part }) => part === "product"));
-    const saved = JSON.parse(readFileSync(join(directory, "arky/zone/a-zone.json"), "utf8"));
+    assert.ok(pulled.answer.unlisted.some(({ part }) => part === "location"));
+    const saved = JSON.parse(readFileSync(join(directory, "arky/zone/eu/a-zone.json"), "utf8"));
     assert.deepEqual(saved, zone);
     assert.equal(existsSync(join(directory, "arky/message-rule")), false);
     const applied = await arky(["apply", "--space-id", spaceId, "--dry-run"], { url, cwd: directory });
     assert.deepEqual(applied.answer.updated, []);
-    assert.equal(applied.answer.unchanged, 1);
+    assert.equal(applied.answer.unchanged, 2);
     assert.equal(writes.length, 0);
   });
 });
