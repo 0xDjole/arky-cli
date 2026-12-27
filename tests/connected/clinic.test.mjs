@@ -13,7 +13,7 @@ const home = emptyDirectory();
 const cwd = emptyDirectory();
 const id = Object.fromEntries(
   [
-    "space", "market", "channel", "location", "tax", "service", "doctor", "offering", "rule", "price", "cash",
+    "space", "market", "channel", "location", "tax", "service", "doctor", "offering", "rule", "priceList", "price", "cash",
     "intake", "patientField", "allergiesField", "patient", "cart", "line", "order", "form", "payment",
   ].map((name) => [name, randomUUID()]),
 );
@@ -57,8 +57,6 @@ function writeClinic(visitor) {
     key: "checkup",
     status: active,
     length: 30 * minute,
-    slot_interval: 30 * minute,
-    booking_window: { type: "advance_limit", opens_before_start: 60 * day, closes_before_start: hour },
     tax_category_id: id.tax,
     document_item: { type: "named", name: "Pregled", unit: "kom" },
   });
@@ -80,6 +78,12 @@ function writeClinic(visitor) {
     id: id.offering,
     key: "checkup-main",
     booking_service_id: id.service,
+    type: {
+      type: "regular",
+      holds: { buyer_confirms_within: 15 * minute, prepared_cart_confirms_within: day, pays_within: 30 * minute, max_per_buyer: 5 },
+      slot_interval: 30 * minute,
+    },
+    booking_window: { type: "advance_limit", opens_before_start: 60 * day, closes_before_start: hour },
     locations: { type: "all" },
     hours: { type: "all" },
     status: active,
@@ -96,9 +100,14 @@ function writeClinic(visitor) {
       },
     ],
   });
+  file("price-list/standard.json", {
+    id: id.priceList,
+    key: "standard",
+    status: active,
+  });
   file("price/checkup.json", {
     id: id.price,
-    tier: "standard",
+    price_list_id: id.priceList,
     market_id: id.market,
     target: { type: "booking_offering_per_visit", booking_offering_id: id.offering },
     amount: 5000,
@@ -121,7 +130,7 @@ function writeClinic(visitor) {
         label: { bs: "Pacijent" },
         type: { type: "identity", required: true, unique: true, on_delete: "delete_record" },
       },
-      { id: id.allergiesField, parent: { type: "top_level" }, key: "allergies", label: { bs: "Alergije" }, type: { type: "text", required: true } },
+      { id: id.allergiesField, parent: { type: "top_level" }, key: "allergies", label: { bs: "Alergije" }, type: { type: "text", required: true, length: { type: "none" }, pattern: { type: "none" } } },
     ],
   });
   const forms = [{ type: "required_once", collection_id: id.intake, link_field_id: id.patientField }];
@@ -184,7 +193,18 @@ test("a clinic is set up from files, takes a booking with its form and gets paid
       tax_mode: "inclusive",
       seller: {
         name: "Klinika Ana",
-        address: { name: null, company: "Klinika Ana", street1: "Titova 1", street2: null, city: "Sarajevo", state: null, postal_code: "71000", country: "BA", phone: null, email: null },
+        address: {
+          name: { type: "none" },
+          company: { type: "text", text: "Klinika Ana" },
+          street1: { type: "text", text: "Titova 1" },
+          street2: { type: "none" },
+          city: { type: "text", text: "Sarajevo" },
+          state: { type: "none" },
+          postal_code: { type: "text", text: "71000" },
+          country: "BA",
+          phone: { type: "none" },
+          email: { type: "none" },
+        },
         timezone: "Europe/Sarajevo",
         invoicing: { type: "none", tax: { type: "none" } },
       },

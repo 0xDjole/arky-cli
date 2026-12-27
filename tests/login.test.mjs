@@ -8,11 +8,14 @@ const identityId = "33333333-3333-4333-8333-333333333333";
 const identity = {
   id: identityId,
   space_id: spaceId,
-  key: "ana",
-  status: { type: "active" },
-  channels: [],
-  pin: { type: "none" },
-  addresses: [],
+  type: {
+    type: "person",
+    key: "ana",
+    status: { type: "active" },
+    channels: [],
+    pin: { type: "none" },
+    addresses: [],
+  },
   created_at: 1766300000000,
   updated_at: 1766300000000,
 };

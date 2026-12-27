@@ -286,6 +286,7 @@ export const parts: Part[] = [
     },
     { filter: { status: "active" }, owner: { part: "access-offering", field: "access_offering_id" } },
   ),
+  keyed("price-list", "price_lists"),
   identified("price"),
   keyed("promotion", "promotions"),
   identified("promotion-code", "promotion_codes"),
