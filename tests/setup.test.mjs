@@ -366,21 +366,18 @@ test("pull saves the setup, and applying it unchanged writes nothing", async () 
     ...stamps,
     id: "88888888-8888-4888-8888-888888888888",
     key: "to-erp",
-    class: "webhook",
-    triggers: [],
-    steps: [{
+    type: "webhook",
+    nodes: [{
       id: "88888888-8888-4888-8888-888888888889",
       space_id: spaceId,
       automation_id: "88888888-8888-4888-8888-888888888888",
       key: "deliver",
-      position: 0,
       type: {
         type: "send_webhook",
         encrypted_url: "x",
         encrypted_headers: {},
         encrypted_secret: "x",
         previous_secret: { type: "none" },
-        next: { type: "end" },
       },
       created_at: 1,
       updated_at: 1,
@@ -394,7 +391,7 @@ test("pull saves the setup, and applying it unchanged writes nothing", async () 
     const pulled = await arky(["pull", "--space-id", spaceId], { url, cwd: directory });
     assert.equal(pulled.status, 0, JSON.stringify(pulled.error));
     assert.deepEqual(pulled.answer.saved, { market: 1, zone: 1 });
-    assert.deepEqual(pulled.answer.skipped, [{ part: "automation", item: "to-erp", field: "steps[0].type" }]);
+    assert.deepEqual(pulled.answer.skipped, [{ part: "automation", item: "to-erp", field: "nodes[0].type" }]);
     assert.deepEqual(pulled.answer.not_in_space, ["arky/tax-category/gone.json"]);
     assert.ok(pulled.answer.unlisted.some(({ part }) => part === "location"));
     const saved = JSON.parse(readFileSync(join(directory, "arky/zone/eu/a-zone.json"), "utf8"));

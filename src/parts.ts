@@ -233,11 +233,11 @@ function experimentAsSent(experiment: Input): Input {
   return { ...experiment, variants: Object.fromEntries(variants.map(({ key, allocation_bps }) => [key, allocation_bps])) };
 }
 
-function automationStepNextAsSent(next: unknown, stepKeyById: Map<string, string>): unknown {
+function automationNodeNextAsSent(next: unknown, nodeKeyById: Map<string, string>): unknown {
   if (!next || typeof next !== "object" || Array.isArray(next)) return next;
   const candidate = next as Input;
-  if (candidate.type === "step" && typeof candidate.automation_step_id === "string") {
-    return { type: "step", step_key: stepKeyById.get(candidate.automation_step_id) ?? candidate.automation_step_id };
+  if (candidate.type === "node" && typeof candidate.automation_node_id === "string") {
+    return { type: "node", node_key: nodeKeyById.get(candidate.automation_node_id) ?? candidate.automation_node_id };
   }
   return next;
 }
@@ -248,38 +248,39 @@ function automationAsSent(automation: Input): Input {
     status && typeof status === "object" && !Array.isArray(status) && typeof (status as Input).type === "string"
       ? (status as Input).type
       : status;
-  const rawSteps = Array.isArray(automation.steps) ? (automation.steps as Input[]) : [];
-  const stepKeyById = new Map<string, string>();
-  for (const step of rawSteps) {
-    if (typeof step.id === "string" && typeof step.key === "string") stepKeyById.set(step.id, step.key);
+  const rawNodes = Array.isArray(automation.nodes) ? (automation.nodes as Input[]) : [];
+  const nodeKeyById = new Map<string, string>();
+  for (const node of rawNodes) {
+    if (typeof node.id === "string" && typeof node.key === "string") nodeKeyById.set(node.id, node.key);
   }
-  const triggers = Array.isArray(automation.triggers)
-    ? (automation.triggers as Input[]).map((trigger) => ({
-        key: trigger.key,
-        entry_step_key:
-          trigger.entry_step_key ??
-          (typeof trigger.entry_automation_step_id === "string"
-            ? stepKeyById.get(trigger.entry_automation_step_id) ?? trigger.entry_automation_step_id
-            : undefined),
-        type: trigger.type,
-      }))
-    : automation.triggers;
-  const steps = Array.isArray(automation.steps)
-    ? rawSteps.map((step) => {
-        const type = step.type && typeof step.type === "object" && !Array.isArray(step.type) ? { ...(step.type as Input) } : step.type;
+  const nodes = Array.isArray(automation.nodes)
+    ? rawNodes.map((node) => {
+        const type = node.type && typeof node.type === "object" && !Array.isArray(node.type) ? { ...(node.type as Input) } : node.type;
         if (type && typeof type === "object" && !Array.isArray(type)) {
-          for (const branch of ["next", "matched", "timed_out", "yes", "no"]) {
-            if (branch in type) (type as Input)[branch] = automationStepNextAsSent((type as Input)[branch], stepKeyById);
+          const typeInput = type as Input;
+          if (typeof typeInput.automation_node_id === "string") {
+            typeInput.node_key = nodeKeyById.get(typeInput.automation_node_id) ?? typeInput.automation_node_id;
+            delete typeInput.automation_node_id;
+          }
+          for (const branch of ["next", "matched", "timed_out", "yes", "no", "open", "closed", "on_success", "on_failure", "fallback"]) {
+            if (branch in typeInput) typeInput[branch] = automationNodeNextAsSent(typeInput[branch], nodeKeyById);
+          }
+          if (Array.isArray(typeInput.branches)) {
+            typeInput.branches = typeInput.branches.map((branch) => {
+              if (!branch || typeof branch !== "object" || Array.isArray(branch)) return branch;
+              const entry = { ...(branch as Input) };
+              if ("next" in entry) entry.next = automationNodeNextAsSent(entry.next, nodeKeyById);
+              return entry;
+            });
           }
         }
-        return { key: step.key, type };
+        return { key: node.key, type };
       })
-    : automation.steps;
+    : automation.nodes;
   return {
     ...automation,
     status: normalizedStatus,
-    triggers,
-    steps,
+    nodes,
   };
 }
 
