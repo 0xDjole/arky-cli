@@ -10,9 +10,10 @@ const ownCommands = {
   },
   login: {
     command: "arky login",
-    does: "Signs a person in with an email code, in two or three calls.",
+    does: "Signs a person in with an email or phone code, in two or three calls.",
     calls: [
       "arky login --space-id <space_id> --email ana@example.com [--language en]",
+      "arky login --space-id <space_id> --phone +38761111222 [--language bs]",
       "arky login --code 123456",
       "arky login --pin 1234",
     ],

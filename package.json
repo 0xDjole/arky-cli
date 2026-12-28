@@ -33,7 +33,7 @@
     "url": "git+https://github.com/0xDjole/arky-cli.git"
   },
   "dependencies": {
-    "arky-sdk": "0.37.1"
+    "arky-sdk": "0.39.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

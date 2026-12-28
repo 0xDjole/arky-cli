@@ -5,7 +5,7 @@ import test from "node:test";
 import { arky, emptyDirectory, spaceId, startServer } from "./helpers/arky.mjs";
 
 const lists = [
-  "zones", "markets", "products", "product_variants", "tax_categories", "message_rules", "collections", "payment_options", "fiscal_devices",
+  "zones", "markets", "products", "product_variants", "tax_categories", "automations", "collections", "payment_options", "fiscal_devices",
   "experiments", "access_offerings", "layouts", "inboxes",
 ];
 
@@ -305,7 +305,7 @@ test("a file without an id finds its variant, plan, element, inbox and message r
     layouts: [layout],
     "layout-elements": [{ ...stamps, id: "66666666-6666-4666-8666-666666666666", layout_id: layout.id, key: "chair-1", ...seat }],
     inboxes: [{ ...stamps, id: "66666666-6666-4666-8666-666666666667", key: "support" }],
-    "message-rules": [{ ...stamps, id: "66666666-6666-4666-8666-666666666668", key: "receipt" }],
+    automations: [{ ...stamps, id: "66666666-6666-4666-8666-666666666668", key: "receipt" }],
   };
   await withRows(rows, async ({ url, writes }) => {
     const directory = emptyDirectory();
@@ -314,7 +314,7 @@ test("a file without an id finds its variant, plan, element, inbox and message r
     save(directory, "arky/access-plan/club/monthly.json", { access_offering_id: offering.id, key: "monthly", position: 0 });
     save(directory, "arky/layout-element/ground-floor/chair-1.json", { layout_id: layout.id, key: "chair-1", ...seat });
     save(directory, "arky/inbox/support.json", { key: "support" });
-    save(directory, "arky/message-rule/receipt.json", { key: "receipt" });
+    save(directory, "arky/automation/receipt.json", { key: "receipt" });
     const found = await arky(["apply", "--space-id", spaceId], options);
     assert.equal(found.status, 0, JSON.stringify(found.error));
     assert.deepEqual(found.answer, { dry_run: false, created: [], updated: [], unchanged: 5, hidden: [] });
@@ -366,22 +366,40 @@ test("pull saves the setup, and applying it unchanged writes nothing", async () 
     ...stamps,
     id: "88888888-8888-4888-8888-888888888888",
     key: "to-erp",
-    type: { type: "webhook", events: [], encrypted_url: "x", encrypted_headers: {}, encrypted_secret: "x" },
-    status: { type: "active" },
+    class: "webhook",
+    triggers: [],
+    steps: [{
+      id: "88888888-8888-4888-8888-888888888889",
+      space_id: spaceId,
+      automation_id: "88888888-8888-4888-8888-888888888888",
+      key: "deliver",
+      position: 0,
+      type: {
+        type: "send_webhook",
+        encrypted_url: "x",
+        encrypted_headers: {},
+        encrypted_secret: "x",
+        previous_secret: { type: "none" },
+        next: { type: "end" },
+      },
+      created_at: 1,
+      updated_at: 1,
+    }],
+    status: { type: "active", since: 1 },
   };
-  const rows = { markets: [market], zones: [{ ...stamps, ...zone }], "message-rules": [webhook] };
+  const rows = { markets: [market], zones: [{ ...stamps, ...zone }], automations: [webhook] };
   await withRows(rows, async ({ url, writes }) => {
     const directory = emptyDirectory();
     save(directory, "arky/tax-category/gone.json", { key: "gone" });
     const pulled = await arky(["pull", "--space-id", spaceId], { url, cwd: directory });
     assert.equal(pulled.status, 0, JSON.stringify(pulled.error));
     assert.deepEqual(pulled.answer.saved, { market: 1, zone: 1 });
-    assert.deepEqual(pulled.answer.skipped, [{ part: "message-rule", item: "to-erp", field: "type" }]);
+    assert.deepEqual(pulled.answer.skipped, [{ part: "automation", item: "to-erp", field: "steps[0].type" }]);
     assert.deepEqual(pulled.answer.not_in_space, ["arky/tax-category/gone.json"]);
     assert.ok(pulled.answer.unlisted.some(({ part }) => part === "location"));
     const saved = JSON.parse(readFileSync(join(directory, "arky/zone/eu/a-zone.json"), "utf8"));
     assert.deepEqual(saved, zone);
-    assert.equal(existsSync(join(directory, "arky/message-rule")), false);
+    assert.equal(existsSync(join(directory, "arky/automation")), false);
     const applied = await arky(["apply", "--space-id", spaceId, "--dry-run"], { url, cwd: directory });
     assert.deepEqual(applied.answer.updated, []);
     assert.equal(applied.answer.unchanged, 2);

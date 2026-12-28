@@ -233,6 +233,56 @@ function experimentAsSent(experiment: Input): Input {
   return { ...experiment, variants: Object.fromEntries(variants.map(({ key, allocation_bps }) => [key, allocation_bps])) };
 }
 
+function automationStepNextAsSent(next: unknown, stepKeyById: Map<string, string>): unknown {
+  if (!next || typeof next !== "object" || Array.isArray(next)) return next;
+  const candidate = next as Input;
+  if (candidate.type === "step" && typeof candidate.automation_step_id === "string") {
+    return { type: "step", step_key: stepKeyById.get(candidate.automation_step_id) ?? candidate.automation_step_id };
+  }
+  return next;
+}
+
+function automationAsSent(automation: Input): Input {
+  const status = automation.status;
+  const normalizedStatus =
+    status && typeof status === "object" && !Array.isArray(status) && typeof (status as Input).type === "string"
+      ? (status as Input).type
+      : status;
+  const rawSteps = Array.isArray(automation.steps) ? (automation.steps as Input[]) : [];
+  const stepKeyById = new Map<string, string>();
+  for (const step of rawSteps) {
+    if (typeof step.id === "string" && typeof step.key === "string") stepKeyById.set(step.id, step.key);
+  }
+  const triggers = Array.isArray(automation.triggers)
+    ? (automation.triggers as Input[]).map((trigger) => ({
+        key: trigger.key,
+        entry_step_key:
+          trigger.entry_step_key ??
+          (typeof trigger.entry_automation_step_id === "string"
+            ? stepKeyById.get(trigger.entry_automation_step_id) ?? trigger.entry_automation_step_id
+            : undefined),
+        type: trigger.type,
+      }))
+    : automation.triggers;
+  const steps = Array.isArray(automation.steps)
+    ? rawSteps.map((step) => {
+        const type = step.type && typeof step.type === "object" && !Array.isArray(step.type) ? { ...(step.type as Input) } : step.type;
+        if (type && typeof type === "object" && !Array.isArray(type)) {
+          for (const branch of ["next", "matched", "timed_out", "yes", "no"]) {
+            if (branch in type) (type as Input)[branch] = automationStepNextAsSent((type as Input)[branch], stepKeyById);
+          }
+        }
+        return { key: step.key, type };
+      })
+    : automation.steps;
+  return {
+    ...automation,
+    status: normalizedStatus,
+    triggers,
+    steps,
+  };
+}
+
 export const parts: Part[] = [
   indexPart,
   keyed("collection", "collections"),
@@ -302,7 +352,17 @@ export const parts: Part[] = [
     { index: "experiments", asSent: experimentAsSent },
   ),
   keyed("inbox", "inboxes"),
-  keyed("message-rule", "message_rules"),
+  itemPart(
+    "automation",
+    {
+      find: "automation find",
+      get: "automation get",
+      getByKey: "automation get-by-key",
+      create: "automation create",
+      update: "automation update",
+    },
+    { index: "automations", asSent: automationAsSent },
+  ),
   keyed("layout", "layouts"),
   layoutElementPart,
   itemPart(

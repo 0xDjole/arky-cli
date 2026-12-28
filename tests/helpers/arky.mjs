@@ -23,6 +23,7 @@ export async function startServer(answer) {
       method: request.method,
       path: request.url,
       token: request.headers.authorization,
+      headers: request.headers,
       body: isJson && text ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : text,
     };
     requests.push(seen);

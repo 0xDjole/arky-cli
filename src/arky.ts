@@ -1,10 +1,38 @@
+import type { RequestOptions } from "arky-sdk";
 import { call } from "./call";
 import { connect } from "./client";
 import { commandHelp, commandsUnder, describe, groupHelp, isOwnCommand, ownHelp } from "./help";
-import { buildInput, readFlags } from "./input";
+import { buildInput, readFlags, type Flag } from "./input";
 import { login } from "./login";
 import { fail, print, UsageError } from "./output";
 import { apply, ApplyError, pull } from "./setup";
+import { inputs } from "./shapes";
+
+function extractRequestOptions(flags: Flag[], commandFields: Set<string>): { flags: Flag[]; options?: RequestOptions } {
+  const options: RequestOptions = {};
+  const remaining: Flag[] = [];
+  for (const flag of flags) {
+    if (flag.name === "order-token" && !commandFields.has("order_token")) {
+      if (!flag.text) throw new UsageError("--order-token needs a value");
+      options.order_token = flag.text;
+    } else if (flag.name === "headers" && !commandFields.has("headers")) {
+      if (!flag.text) throw new UsageError("--headers needs JSON");
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(flag.text);
+      } catch {
+        throw new UsageError("--headers takes JSON");
+      }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new UsageError("--headers takes a JSON object");
+      }
+      options.headers = parsed as Record<string, string>;
+    } else {
+      remaining.push(flag);
+    }
+  }
+  return { flags: remaining, options: Object.keys(options).length > 0 ? options : undefined };
+}
 
 async function run(line: string[]): Promise<unknown> {
   const firstFlag = line.findIndex((word) => word.startsWith("--"));
@@ -28,7 +56,9 @@ async function run(line: string[]): Promise<unknown> {
     throw new UsageError(`There is no command "arky ${words.join(" ")}"`, near.length ? { near } : { help: "arky --help" });
   }
   if (wantsHelp) return commandHelp(command);
-  return call(connect(), command, buildInput(command.input, readFlags(flagWords)));
+  const commandFields = new Set(inputs(command.input).flatMap(({ fields }) => Object.keys(fields)));
+  const { flags, options } = extractRequestOptions(readFlags(flagWords), commandFields);
+  return call(connect(), command, buildInput(command.input, flags), options);
 }
 
 run(process.argv.slice(2)).then(print, (error: unknown) => {

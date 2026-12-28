@@ -96,3 +96,20 @@ test("a server that does not answer fails with a code", async () => {
   assert.equal(status, 1);
   assert.equal(typeof error.error.code, "string");
 });
+
+test("--order-token and --headers pass RequestOptions headers through to the SDK call", async () => {
+  const orderToken = `arky_ot_${"a".repeat(42)}A`;
+  await withServer(
+    () => ({ body: { id } }),
+    async ({ url, requests }) => {
+      const { status, error } = await arky(
+        ["order", "get", "--space-id", spaceId, "--id", id, "--order-token", orderToken, "--headers", '{"x-trace":"cli-1"}'],
+        { url },
+      );
+      assert.equal(status, 0, JSON.stringify(error));
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].headers["x-arky-order-token"], orderToken);
+      assert.equal(requests[0].headers["x-trace"], "cli-1");
+    },
+  );
+});
