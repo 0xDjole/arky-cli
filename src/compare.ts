@@ -67,6 +67,15 @@ export interface Difference {
   hidden: string[];
 }
 
+function isKeyedArray(value: unknown[], at: string): value is Array<Input & { key: string }> {
+  const field = at.split(".").pop() ?? "";
+  return (field === "nodes" || field === "steps") && value.every((item) => isObject(item) && typeof item.key === "string");
+}
+
+function byKey(items: Array<Input & { key: string }>): Array<Input & { key: string }> {
+  return [...items].sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+}
+
 export function changes(wanted: unknown, current: unknown, at = "", found: Difference = { changed: [], hidden: [] }): Difference {
   if (isObject(wanted) && isObject(current)) {
     for (const [name, value] of Object.entries(wanted)) {
@@ -77,7 +86,9 @@ export function changes(wanted: unknown, current: unknown, at = "", found: Diffe
     return found;
   }
   if (Array.isArray(wanted) && Array.isArray(current) && wanted.length === current.length) {
-    wanted.forEach((value, position) => changes(value, current[position], `${at}[${position}]`, found));
+    const left = isKeyedArray(wanted, at) && isKeyedArray(current, at) ? byKey(wanted) : wanted;
+    const right = isKeyedArray(wanted, at) && isKeyedArray(current, at) ? byKey(current) : current;
+    left.forEach((value, position) => changes(value, right[position], `${at}[${position}]`, found));
     return found;
   }
   const same = (wanted ?? null) === (current ?? null) || onlyType(current) === wanted;

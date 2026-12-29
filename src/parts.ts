@@ -262,16 +262,8 @@ function automationAsSent(automation: Input): Input {
             typeInput.node_key = nodeKeyById.get(typeInput.automation_node_id) ?? typeInput.automation_node_id;
             delete typeInput.automation_node_id;
           }
-          for (const branch of ["next", "matched", "timed_out", "yes", "no", "open", "closed", "on_success", "on_failure", "fallback"]) {
+          for (const branch of ["next", "matched", "timed_out", "yes", "no", "open", "closed", "on_success", "on_failure"]) {
             if (branch in typeInput) typeInput[branch] = automationNodeNextAsSent(typeInput[branch], nodeKeyById);
-          }
-          if (Array.isArray(typeInput.branches)) {
-            typeInput.branches = typeInput.branches.map((branch) => {
-              if (!branch || typeof branch !== "object" || Array.isArray(branch)) return branch;
-              const entry = { ...(branch as Input) };
-              if ("next" in entry) entry.next = automationNodeNextAsSent(entry.next, nodeKeyById);
-              return entry;
-            });
           }
         }
         return { key: node.key, type };

@@ -419,3 +419,52 @@ test("a refused file is named, with what was already sent", async () => {
     assert.deepEqual(noId.error.applied.created, ["arky/tax-category/standard.json"]);
   });
 });
+
+test("applying an automation whose nodes return in another order detects no false diff", async () => {
+  const automationId = "99999999-9999-4999-8999-999999999999";
+  const nodeA = {
+    id: "33333333-3333-4333-8333-333333333333",
+    space_id: spaceId,
+    automation_id: automationId,
+    key: "first",
+    type: { type: "function", next: { type: "node", automation_node_id: "44444444-4444-4444-8444-444444444444" } },
+    created_at: 1,
+    updated_at: 1,
+  };
+  const nodeB = {
+    id: "44444444-4444-4444-8444-444444444444",
+    space_id: spaceId,
+    automation_id: automationId,
+    key: "second",
+    type: { type: "function_return", value: { type: "literal", value: true } },
+    created_at: 1,
+    updated_at: 1,
+  };
+  const rows = {
+    automations: [{
+      ...stamps,
+      id: automationId,
+      key: "check-fn",
+      type: "function",
+      status: { type: "draft" },
+      nodes: [nodeB, nodeA],
+    }],
+  };
+  await withRows(rows, async ({ url, writes }) => {
+    const directory = emptyDirectory();
+    save(directory, "arky/automation/check-fn.json", {
+      key: "check-fn",
+      type: "function",
+      status: "draft",
+      nodes: [
+        { key: "first", type: { type: "function", next: { type: "node", node_key: "second" } } },
+        { key: "second", type: { type: "function_return", value: { type: "literal", value: true } } },
+      ],
+    });
+    const applied = await arky(["apply", "--space-id", spaceId, "--dry-run"], { url, cwd: directory });
+    assert.equal(applied.status, 0, JSON.stringify(applied.error));
+    assert.deepEqual(applied.answer.updated, []);
+    assert.equal(applied.answer.unchanged, 1);
+    assert.equal(writes.length, 0);
+  });
+});
