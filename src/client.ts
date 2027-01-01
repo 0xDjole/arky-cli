@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createArky, type ArkyClient, type ArkySessionStorage, type ChallengeChannel, type ProvedChannel } from "arky-sdk";
+import { createArky, type ArkyClient, type ArkySessionStorage, type CodeChannel, type ProvedChannel } from "arky-sdk";
 
 const directory = join(homedir(), ".arky");
 const lockState = new AsyncLocalStorage<boolean>();
@@ -143,7 +143,7 @@ function savedValues(name: string, locked = false): ArkySessionStorage {
 
 export const startedLogins = savedValues("logins.json");
 
-export function persistSignedInChannel(sessionId: string, channel: ChallengeChannel): void {
+export function persistSignedInChannel(sessionId: string, channel: CodeChannel): void {
   const proved: ProvedChannel =
     channel.type === "email"
       ? { type: "email", email: channel.email }
@@ -178,7 +178,7 @@ export function persistSignedInChannel(sessionId: string, channel: ChallengeChan
 
 export function connect(): ArkyClient {
   const apiUrl = process.env.ARKY_API_URL;
-  const apiToken = process.env.ARKY_TOKEN;
+  const apiToken = process.env.ARKY_API_TOKEN;
   return apiToken
     ? createArky({ apiUrl, apiToken })
     : createArky({

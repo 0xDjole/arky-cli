@@ -51,7 +51,7 @@ function writeClinic(visitor) {
     rules: [{ id: randomUUID(), areas: [{ type: "country", country: "BA" }], treatment: { type: "exempt", reason: "Health care" }, schedule: always }],
     status: active,
   });
-  file("payment-option/cash.json", { id: id.cash, key: "cash", type: "manual", status: "active" });
+  file("payment-option/cash.json", { id: id.cash, key: "cash", type: { type: "manual" }, status: "active" });
   file("booking-service/checkup.json", {
     id: id.service,
     key: "checkup",
@@ -80,7 +80,7 @@ function writeClinic(visitor) {
     booking_service_id: id.service,
     type: {
       type: "regular",
-      holds: { buyer_confirms_within: 15 * minute, prepared_cart_confirms_within: day, pays_within: 30 * minute, max_per_buyer: 5 },
+      holds: { party_confirms_within: 15 * minute, prepared_cart_confirms_within: day, pays_within: 30 * minute, max_per_party: 5 },
       slot_interval: 30 * minute,
     },
     booking_window: { type: "advance_limit", opens_before_start: 60 * day, closes_before_start: hour },
@@ -234,7 +234,7 @@ test("a clinic is set up from files, takes a booking with its form and gets paid
     space_id: id.space,
     id: id.cart,
     identity_id: id.patient,
-    buyer: { type: "identity" },
+    party: { type: "identity" },
     sales_channel_id: id.channel,
     market_id: id.market,
     lines: [

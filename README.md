@@ -11,14 +11,14 @@ npm install --global arky-cli
 Agents and scripts use an API token. People use an email code.
 
 ```sh
-export ARKY_TOKEN=…
+export ARKY_API_TOKEN=…
 
 arky login --space-id <space_id> --email ana@example.com
 arky login --code 123456
 arky login --pin 1234
 ```
 
-The PIN is asked for only when the person has one or has to choose one. The login is kept in `~/.arky`. `arky logout` ends it. When `ARKY_TOKEN` is set, it is used instead of the login.
+The PIN is asked for only when the person has one or has to choose one. The login is kept in `~/.arky`. `arky auth logout` ends it. When `ARKY_API_TOKEN` is set, it is used instead of the login.
 
 `ARKY_API_URL` points the tool at another server, for example `http://127.0.0.1:8000`.
 
@@ -84,6 +84,7 @@ arky apply --space-id <space_id>                # sends it
 - Records can hold personal data, so they are left out unless you name their collections: `arky pull --space-id <space_id> --records service-text,product-text`.
 - Lists come from the space's indexes. `unlisted` in the answer of `arky pull` names what has no index yet.
 - Items with a secret, such as webhooks, are listed in `skipped`. Arky never shows the secret again.
+- `files`, `space_settings`, `companies`, and `team` are left out of `pull` and `apply`, and are listed in `not_pulled` in the answer of `arky pull`.
 - A card payment names its login by `provider_id` and a Croatian or online fiscal device does the same, so connect the login first with `arky provider connect-…`, for example `arky provider connect-monri`. The login itself is never saved as a file.
 - An experiment is created as a draft. Start it with `arky experiments start`.
 

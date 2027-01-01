@@ -17,14 +17,14 @@ const ownedRoutes = [
 
 const stored = {
   "payment-options"({ type, provider_id, saved_card_terms, ...body }, card, known) {
-    const kept = known?.type ?? (card ? { type: card, provider_id, environment: "test" } : { type });
+    const kept = known?.type ?? (card ? { type: card, provider_id, environment: "test" } : type);
     return { ...body, type: saved_card_terms ? { ...kept, saved_card_terms } : kept };
   },
   "fiscal-devices": (body) => ({ status: "active", ready: true, ...body }),
   experiments: ({ variants, ...body }) => ({
     status: { type: "draft" },
     ...body,
-    variants: Object.entries(variants).map(([key, allocation_bps]) => ({ id: `variant-${key}`, key, allocation_bps })),
+    variants: Object.entries(variants).map(([key, basis_points]) => ({ id: `variant-${key}`, key, basis_points })),
   }),
 };
 
@@ -66,7 +66,7 @@ function rowsServer(rows, listed) {
       table.push(row);
       return { body: row };
     };
-    if (rest[0] === "save") {
+    if (name === "layout-elements" && method === "PUT" && !rest.length) {
       writes.push(...body.changes.map((change) => ({ method, name, body: change })));
       const answers = body.changes.map((change) => save(change));
       return answers.find(({ status }) => status) ?? { body: answers.map(({ body: row }) => row) };
@@ -159,7 +159,7 @@ test("a changed index is replaced by a new one, and one still being built is lef
     const first = await arky(["apply", "--space-id", spaceId], options);
     assert.equal(first.status, 0, JSON.stringify(first.error));
     assert.deepEqual(first.answer.updated, [{ file: "arky/index/by-email.json", fields: ["type.unique"] }]);
-    assert.deepEqual(writes[0].body.replaces, { type: "replaces", index_id: ready.id });
+    assert.equal("replaces" in writes[0].body, false);
     const second = await arky(["apply", "--space-id", spaceId], options);
     assert.equal(second.answer.unchanged, 1);
     assert.equal(writes.length, 1);
@@ -211,9 +211,10 @@ const newShop = {
     type: "stripe",
     status: "active",
     saved_card_terms: terms,
+    pays_within: null,
     provider_id: providerId,
   },
-  "payment-option/cash.json": { id: "33333333-3333-4333-8333-333333333332", key: "cash", type: "manual", status: "active", saved_card_terms: null },
+  "payment-option/cash.json": { id: "33333333-3333-4333-8333-333333333332", key: "cash", type: { type: "manual" }, status: "active", saved_card_terms: null, pays_within: null },
   "fiscal-device/desk.json": {
     id: "33333333-3333-4333-8333-333333333333",
     location_id: locationId,
@@ -247,7 +248,7 @@ test("card payments, fiscal devices and experiments go into an empty space and c
       status: "active",
       saved_card_terms: terms,
     });
-    assert.deepEqual(writes.find(({ body }) => body.key === "cash").body, { id: rows["payment-options"][1].id, key: "cash", type: "manual", status: "active" });
+    assert.deepEqual(writes.find(({ body }) => body.key === "cash").body, { id: rows["payment-options"][1].id, key: "cash", type: { type: "manual" }, status: "active" });
 
     const again = await arky(["apply", "--space-id", spaceId], options);
     assert.deepEqual(again.answer, { dry_run: false, created: [], updated: [], unchanged: 4, hidden: [] });
@@ -269,7 +270,7 @@ test("a card payment keeps its login, a device can be renamed, and an experiment
     const options = { url, cwd: directory };
     for (const [file, content] of Object.entries(newShop)) save(directory, `arky/${file}`, content);
     await arky(["apply", "--space-id", spaceId], options);
-    const { saved_card_terms: _terms, ...card } = newShop["payment-option/card.json"];
+    const { saved_card_terms: _terms, pays_within: _pw, ...card } = newShop["payment-option/card.json"];
     save(directory, "arky/payment-option/card.json", { ...card, status: "disabled" });
     save(directory, "arky/fiscal-device/desk.json", { ...newShop["fiscal-device/desk.json"], key: "front-desk" });
     save(directory, "arky/experiment/title.json", { ...newShop["experiment/title.json"], variants: { control: 2000, guided: 8000 } });
@@ -281,7 +282,7 @@ test("a card payment keeps its login, a device can be renamed, and an experiment
       { file: "arky/experiment/title.json", fields: ["variants.control", "variants.guided"] },
     ]);
     const sent = writes.filter(({ method }) => method === "PUT").map(({ body: { expected_updated_at: _version, ...body } }) => body);
-    assert.deepEqual(sent[0], { status: "disabled", saved_card_terms: terms });
+    assert.deepEqual(sent[0], { status: "disabled", saved_card_terms: terms, pays_within: null });
     assert.deepEqual(sent[1], { key: "front-desk" });
     assert.deepEqual(sent[2].variants, { control: 2000, guided: 8000 });
 
@@ -393,6 +394,7 @@ test("pull saves the setup, and applying it unchanged writes nothing", async () 
     assert.deepEqual(pulled.answer.saved, { market: 1, zone: 1 });
     assert.deepEqual(pulled.answer.skipped, [{ part: "automation", item: "to-erp", field: "nodes[0].type" }]);
     assert.deepEqual(pulled.answer.not_in_space, ["arky/tax-category/gone.json"]);
+    assert.deepEqual(pulled.answer.not_pulled, ["files", "space_settings", "companies", "team"]);
     assert.ok(pulled.answer.unlisted.some(({ part }) => part === "location"));
     const saved = JSON.parse(readFileSync(join(directory, "arky/zone/eu/a-zone.json"), "utf8"));
     assert.deepEqual(saved, zone);
@@ -412,10 +414,10 @@ test("a refused file is named, with what was already sent", async () => {
     assert.equal(wrong.status, 2);
     assert.match(wrong.error.error.message, /titel/);
     save(directory, "arky/tax-category/standard.json", taxCategory);
-    save(directory, "arky/default-access-grant/doctors.json", { parties: [], access_ids: [] });
+    save(directory, "arky/everyone-access-grant/doctors.json", { parties: [], access_ids: [] });
     const noId = await arky(["apply", "--space-id", spaceId], { url, cwd: directory });
     assert.equal(noId.status, 2);
-    assert.equal(noId.error.file, "arky/default-access-grant/doctors.json");
+    assert.equal(noId.error.file, "arky/everyone-access-grant/doctors.json");
     assert.deepEqual(noId.error.applied.created, ["arky/tax-category/standard.json"]);
   });
 });
@@ -467,4 +469,164 @@ test("applying an automation whose nodes return in another order detects no fals
     assert.equal(applied.answer.unchanged, 1);
     assert.equal(writes.length, 0);
   });
+});
+
+test("pull and apply convert locations with OptionalText addresses and collections with stored field metadata without false diffs (APP-20)", async () => {
+  const collectionId = "77777777-7777-4777-8777-777777777771";
+  const fieldId = "77777777-7777-4777-8777-777777777772";
+  const rows = {
+    locations: [{
+      ...stamps,
+      id: locationId,
+      key: "main",
+      address: {
+        name: { type: "text", text: "Main Clinic" },
+        company: { type: "none" },
+        street1: { type: "text", text: "Titova 1" },
+        street2: { type: "none" },
+        city: { type: "text", text: "Sarajevo" },
+        state: { type: "none" },
+        postal_code: { type: "text", text: "71000" },
+        country: "BA",
+        phone: { type: "phone", number: "+38761111222" },
+        email: { type: "none" },
+      },
+      timezone: "Europe/Sarajevo",
+      fiscal: { type: "none" },
+      status: { type: "active" },
+      closed_days: [],
+    }],
+    collections: [{
+      ...stamps,
+      id: collectionId,
+      key: "notes",
+      status: { type: "active" },
+      audit: { type: "none" },
+      fields: [{
+        id: fieldId,
+        space_id: spaceId,
+        collection_id: collectionId,
+        parent: { type: "top_level" },
+        position: 0,
+        key: "summary",
+        label: { en: "Summary" },
+        type: { type: "text", required: true, length: { type: "max", max: 120 }, pattern: { type: "none" } },
+        created_at: 1,
+        updated_at: 1,
+      }],
+    }],
+  };
+  await withRows(rows, async ({ url, writes }) => {
+    const directory = emptyDirectory();
+    const pulled = await arky(["pull", "--space-id", spaceId], { url, cwd: directory });
+    assert.equal(pulled.status, 0, JSON.stringify(pulled.error));
+    assert.deepEqual(pulled.answer.saved, { collection: 1, location: 1 });
+    assert.deepEqual(pulled.answer.skipped, []);
+    const savedLocation = JSON.parse(readFileSync(join(directory, "arky/location/main.json"), "utf8"));
+    assert.equal(savedLocation.address.street1, "Titova 1");
+    assert.equal(savedLocation.address.street2, null);
+    const savedCollection = JSON.parse(readFileSync(join(directory, "arky/collection/notes.json"), "utf8"));
+    assert.equal("space_id" in savedCollection.fields[0], false);
+    const applied = await arky(["apply", "--space-id", spaceId, "--dry-run"], { url, cwd: directory });
+    assert.equal(applied.status, 0, JSON.stringify(applied.error));
+    assert.deepEqual(applied.answer.updated, []);
+    assert.equal(applied.answer.unchanged, 2);
+    assert.equal(writes.length, 0);
+  }, [...lists, "locations"]);
+});
+
+test("applying an access definition whose rules return sorted by id detects no false diff (APP-28)", async () => {
+  const accessId = "99999999-9999-4999-8999-999999999991";
+  const ruleA = "11111111-1111-4111-8111-111111111111";
+  const ruleB = "22222222-2222-4222-8222-222222222222";
+  const rows = {
+    access: [{
+      ...stamps,
+      id: accessId,
+      key: "staff",
+      conditions: [],
+      rules: [
+        { id: ruleA, space_id: spaceId, access_id: accessId, type: { type: "orders", action: "read" }, created_at: 1, updated_at: 1 },
+        { id: ruleB, space_id: spaceId, access_id: accessId, type: { type: "payments", action: "read" }, created_at: 1, updated_at: 1 },
+      ],
+    }],
+  };
+  await withRows(rows, async ({ url, writes }) => {
+    const directory = emptyDirectory();
+    save(directory, "arky/access/staff.json", {
+      key: "staff",
+      conditions: [],
+      rules: [
+        { id: ruleB, type: { type: "payments", action: "read" } },
+        { id: ruleA, type: { type: "orders", action: "read" } },
+      ],
+    });
+    const applied = await arky(["apply", "--space-id", spaceId, "--dry-run"], { url, cwd: directory });
+    assert.equal(applied.status, 0, JSON.stringify(applied.error));
+    assert.deepEqual(applied.answer.updated, []);
+    assert.equal(applied.answer.unchanged, 1);
+    assert.equal(writes.length, 0);
+  }, [...lists, "access"]);
+});
+
+test("pull paginates with limit 32, disambiguates duplicate keys, skips indexes with required filters, and updates prepaid payment options", async () => {
+  const indexA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+  const indexB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+  const prepaidId = "33333333-3333-4333-8333-333333333339";
+  const id1 = "44444444-4444-4444-8444-444444444441";
+  const id2 = "44444444-4444-4444-8444-444444444442";
+  const extraProduct = (i) => ({ ...stamps, id: `44444444-4444-4444-8444-${String(100 + i).padStart(12, "0")}`, key: `item-${i}`, status: { type: "active" } });
+  const allProducts = [{ ...stamps, id: id1, key: "mug", status: { type: "active" } }, { ...stamps, id: id2, key: "mug", status: { type: "draft" } }, ...Array.from({ length: 32 }, (_, i) => extraProduct(i))];
+  const indexes = [
+    { id: indexA, key: "products-filtered", status: { type: "ready" }, type: { type: "product_search", required: [{ collection_id: "c1", link_field_id: "l1", field_id: "f1", record_ids: ["r1"] }], links: [], embedding: { type: "none" } } },
+    { id: indexB, key: "products-all", status: { type: "ready" }, type: { type: "product_search", required: [], links: [], embedding: { type: "none" } } },
+  ];
+  const prepaidOption = { ...stamps, id: prepaidId, key: "invoice-prepaid", status: "active", type: { type: "manual_prepaid", pays_within: 86_400_000 } };
+  const queryRequests = [];
+  const server = await startServer(({ method, path, body }) => {
+    const clean = path.split("?")[0];
+    if (clean.endsWith("/indexes/available")) {
+      const target = new URL(path, "http://arky").searchParams.get("target");
+      if (target === "products") return { body: [{ id: indexA, key: "products-filtered", type: "list" }, { id: indexB, key: "products-all", type: "list" }] };
+      if (target === "payment_options") return { body: [{ id: "1", key: "all-payment-options", type: "list" }] };
+      return { body: [] };
+    }
+    if (method === "GET" && clean.endsWith("/indexes")) return { body: { items: indexes, cursor: null } };
+    if (method === "POST" && clean.endsWith("/products/query")) {
+      queryRequests.push(body);
+      assert.equal(body.index, "products-all");
+      const limit = body.limit ?? 32;
+      const offset = body.cursor ? Number(body.cursor) : 0;
+      const items = allProducts.slice(offset, offset + limit);
+      const next = offset + items.length < allProducts.length ? String(offset + items.length) : null;
+      return { body: { items, cursor: next } };
+    }
+    if (method === "POST" && clean.endsWith("/payment-options/query")) return { body: { items: [prepaidOption], cursor: null } };
+    return { body: { items: [], cursor: null } };
+  });
+  try {
+    const directory = emptyDirectory();
+    const pulled = await arky(["pull", "--space-id", spaceId], { url: server.url, cwd: directory });
+    assert.equal(pulled.status, 0, JSON.stringify(pulled.error));
+    assert.equal(pulled.answer.saved.product, 34);
+    assert.deepEqual(queryRequests.map((q) => [q.limit, q.cursor ?? null]), [[32, null], [32, "32"]]);
+    assert.equal(existsSync(join(directory, `arky/product/mug--${id1}.json`)), true);
+    assert.equal(existsSync(join(directory, `arky/product/mug--${id2}.json`)), true);
+    const prepaid = JSON.parse(readFileSync(join(directory, "arky/payment-option/invoice-prepaid.json"), "utf8"));
+    assert.equal(prepaid.pays_within, 86_400_000);
+  } finally {
+    await server.close();
+  }
+  const rows = { "payment-options": [prepaidOption] };
+  await withRows(rows, async ({ url, writes }) => {
+    const directory = emptyDirectory();
+    const pulled = await arky(["pull", "--space-id", spaceId], { url, cwd: directory });
+    assert.equal(pulled.status, 0, JSON.stringify(pulled.error));
+    const prepaid = JSON.parse(readFileSync(join(directory, "arky/payment-option/invoice-prepaid.json"), "utf8"));
+    save(directory, "arky/payment-option/invoice-prepaid.json", { ...prepaid, pays_within: 172_800_000 });
+    const updated = await arky(["apply", "--space-id", spaceId], { url, cwd: directory });
+    assert.equal(updated.status, 0, JSON.stringify(updated.error));
+    const prepaidWrite = writes.find((entry) => entry.name === "payment-options" && entry.path === prepaidId);
+    assert.deepEqual(prepaidWrite?.body, { expected_updated_at: 1, status: "active", saved_card_terms: null, pays_within: 172_800_000 });
+  }, ["payment_options"]);
 });

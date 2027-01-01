@@ -35,7 +35,14 @@ export async function pull(flags: Flag[]): Promise<unknown> {
       unlisted.push({ part: part.name, index_target: part.index });
       continue;
     }
-    for (const owner of part.owner ? (found.get(part.owner.part) ?? []) : [undefined]) {
+    const owners = part.owner ? (found.get(part.owner.part) ?? []) : [undefined];
+    const ownerNameCounts = new Map<string, number>();
+    for (const owner of owners) {
+      if (!owner) continue;
+      const base = fileName(owner);
+      ownerNameCounts.set(base, (ownerNameCounts.get(base) ?? 0) + 1);
+    }
+    for (const owner of owners) {
       if (records && !recordKeys.includes(String(owner?.key))) continue;
       const scope = owner && part.owner ? { [part.owner.field]: owner.id } : {};
       const index = records ? await space.listIndex("records", scope) : shared;
@@ -45,9 +52,18 @@ export async function pull(flags: Flag[]): Promise<unknown> {
       }
       const items = await part.list(space, { ...scope, ...(index ? { index } : {}) });
       found.set(part.name, [...(found.get(part.name) ?? []), ...items]);
-      const folder = join(directory, part.name, ...(owner ? [fileName(owner)] : []));
+      const ownerBase = owner ? fileName(owner) : undefined;
+      const ownerFolder = owner && ownerBase ? ((ownerNameCounts.get(ownerBase) ?? 0) > 1 ? `${ownerBase}--${String(owner.id)}` : ownerBase) : undefined;
+      const folder = join(directory, part.name, ...(ownerFolder ? [ownerFolder] : []));
+      const itemNameCounts = new Map<string, number>();
       for (const item of items) {
-        const file = join(folder, `${fileName(item)}.json`);
+        const base = fileName(item);
+        itemNameCounts.set(base, (itemNameCounts.get(base) ?? 0) + 1);
+      }
+      for (const item of items) {
+        const base = fileName(item);
+        const itemFileName = (itemNameCounts.get(base) ?? 0) > 1 ? `${base}--${String(item.id)}` : base;
+        const file = join(folder, `${itemFileName}.json`);
         written.add(file);
         try {
           const content = savedContent(part, item);
@@ -64,7 +80,8 @@ export async function pull(flags: Flag[]): Promise<unknown> {
   const unknown = recordKeys.filter((key) => !(found.get("collection") ?? []).some((collection) => collection.key === key));
   if (unknown.length) throw new UsageError(`There is no collection ${unknown.join(", ")}`);
   const left = parts.flatMap((part) => jsonFiles(join(directory, part.name))).filter((file) => !written.has(file));
-  return { directory, saved, skipped, unlisted, not_in_space: left };
+  const notPulled = ["files", "space_settings", "companies", "team"];
+  return { directory, saved, skipped, unlisted, not_in_space: left, not_pulled: notPulled };
 }
 
 function jsonFiles(folder: string): string[] {

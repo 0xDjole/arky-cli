@@ -1,4 +1,4 @@
-import type { ChallengeChannel } from "arky-sdk";
+import type { CodeChannel } from "arky-sdk";
 import { connect, persistSignedInChannel, startedLogins, withSessionsLock } from "./client";
 import type { Flag } from "./input";
 import { UsageError } from "./output";
@@ -6,7 +6,7 @@ import { UsageError } from "./output";
 interface StartedLogin {
   space_id: string;
   session_id: string;
-  channel: ChallengeChannel;
+  channel: CodeChannel;
 }
 
 const started = "started";
@@ -27,7 +27,7 @@ function startedLogin(): StartedLogin {
 }
 
 export async function login(flags: Flag[]): Promise<unknown> {
-  if (process.env.ARKY_TOKEN) throw new UsageError("ARKY_TOKEN is set, so every command already uses that API token");
+  if (process.env.ARKY_API_TOKEN) throw new UsageError("ARKY_API_TOKEN is set, so every command already uses that API token");
   const given = flagTexts(flags, ["space-id", "email", "phone", "language", "code", "pin"]);
   const client = connect();
   if (given.code) {
@@ -55,7 +55,7 @@ export async function login(flags: Flag[]): Promise<unknown> {
   if (!space_id || (!email && !phone)) throw new UsageError("Missing --space-id and --email or --phone");
   if (email && phone) throw new UsageError("Pass either --email or --phone, never both");
   const language = given.language ?? "en";
-  const channel: ChallengeChannel = email
+  const channel: CodeChannel = email
     ? { type: "email", email, language }
     : { type: "phone", number: phone as string, language };
   const session_id = crypto.randomUUID();
@@ -63,6 +63,7 @@ export async function login(flags: Flag[]): Promise<unknown> {
     space_id,
     session_id,
     channel,
+    sms_only: false,
   });
   startedLogins.setItem(started, JSON.stringify({ space_id, session_id, channel } satisfies StartedLogin));
   return {

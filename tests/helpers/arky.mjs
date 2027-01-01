@@ -43,7 +43,7 @@ export function arky(words, { url, token = "agent-token", input, home = emptyDir
   return new Promise((finish, reject) => {
     const environment = { PATH: process.env.PATH, HOME: home };
     if (url) environment.ARKY_API_URL = url;
-    if (token) environment.ARKY_TOKEN = token;
+    if (token) environment.ARKY_API_TOKEN = token;
     const child = spawn(process.execPath, [bin, ...words], { cwd, env: environment });
     const out = [];
     const errors = [];

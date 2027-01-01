@@ -6,6 +6,8 @@ test("the first help lists every group of commands", async () => {
   const { status, answer } = await arky(["--help"]);
   assert.equal(status, 0);
   assert.ok(answer.commands.product.includes("create"));
+  assert.ok(answer.commands["space-grants"].includes("find"));
+  assert.ok(answer.commands["space-plan"].includes("get"));
   assert.ok(answer.commands["fiscal-device token"].includes("revoke"));
   assert.deepEqual(Object.keys(answer.own_commands), ["describe", "login", "pull", "apply"]);
 });

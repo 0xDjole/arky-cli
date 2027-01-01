@@ -1,4 +1,4 @@
-import { ArkyApiError, type ArkyClient } from "arky-sdk";
+import { ArkyApiError, toPostalAddressInput, type ArkyClient } from "arky-sdk";
 import { call } from "./call";
 import { accepted, CannotSave, changes } from "./compare";
 import type { Input } from "./input";
@@ -18,6 +18,8 @@ export interface Part {
 }
 
 export class Space {
+  private cachedIndexes?: Promise<Input[]>;
+
   constructor(
     readonly client: ArkyClient,
     readonly id: string,
@@ -40,16 +42,39 @@ export class Space {
     const items: Input[] = [];
     let cursor: unknown;
     do {
-      const page = (await this.send(words, { ...input, limit: 100, ...(cursor ? { cursor } : {}) })) as Input;
+      const page = (await this.send(words, { ...input, limit: 32, ...(cursor ? { cursor } : {}) })) as Input;
       items.push(...(page.items as Input[]));
       cursor = page.cursor;
     } while (cursor);
     return items;
   }
 
+  private indexes(): Promise<Input[]> {
+    this.cachedIndexes ??= this.all("index find", {});
+    return this.cachedIndexes;
+  }
+
   async listIndex(target: string, scope: Input): Promise<string | undefined> {
-    const available = (await this.send("index available", { target, ...scope })) as { key: string; type: string }[];
-    return available.find(({ type }) => !type.endsWith("_lookup"))?.key;
+    const available = (await this.send("index available", { target, ...scope })) as { id?: string; key: string; type: string }[];
+    const nonLookup = available.filter(({ type }) => !type.endsWith("_lookup"));
+    if (nonLookup.length === 0) return undefined;
+    try {
+      const allIndexes = await this.indexes();
+      if (allIndexes.length > 0) {
+        const byId = new Map(allIndexes.map((index) => [String(index.id), index]));
+        const listable = nonLookup.filter((entry) => {
+          const def = entry.id ? byId.get(String(entry.id)) : allIndexes.find((index) => index.key === entry.key && (index.type as Input)?.type === entry.type);
+          const required = (def?.type as Input | undefined)?.required;
+          return !Array.isArray(required) || required.length === 0;
+        });
+        const first = listable[0];
+        if (first) return first.key;
+        if (nonLookup.every((entry) => entry.id && byId.has(String(entry.id)))) return undefined;
+      }
+    } catch {
+      // Fall back to available list when index find is restricted or unavailable
+    }
+    return nonLookup[0]?.key;
   }
 }
 
@@ -180,18 +205,27 @@ const indexPart: Part = {
     return indexes.filter((index) => statusOf(index) === "ready");
   },
   async current(space, content) {
-    const named = (await space.all("index find", {})).filter(
+    const all = await space.all("index find", {});
+    if (content.id !== undefined) {
+      const byId = all.find((index) => index.id === content.id && !["failed", "removing"].includes(statusOf(index)));
+      if (byId) return byId;
+    }
+    const named = all.filter(
       (index) => index.key === content.key && !["failed", "removing"].includes(statusOf(index)),
     );
     const same = named.find((index) => !changes({ type: content.type }, index).changed.length);
-    return same ?? named.find((index) => statusOf(index) === "ready") ?? named[0];
+    if (same) return same;
+    const ready = named.filter((index) => statusOf(index) === "ready");
+    if (ready.length > 1 || (ready.length === 0 && named.length > 1)) {
+      throw new UsageError(`multiple indexes share key "${String(content.key)}"; set "id" to pick one`);
+    }
+    return ready[0] ?? named[0];
   },
   async create(space, content) {
     return (await space.send("index create", { id: crypto.randomUUID(), ...content })) as Input;
   },
-  update(space, content, current) {
-    const replaces = { type: "replaces", index_id: current.id };
-    return space.send("index create", { id: crypto.randomUUID(), ...content, replaces });
+  update(space, content) {
+    return space.send("index create", { id: crypto.randomUUID(), ...content });
   },
 };
 
@@ -224,13 +258,46 @@ const layoutElementPart: Part = {
 };
 
 function paymentOptionAsSent(option: Input): Input {
-  const { type, provider_id, saved_card_terms = null } = option.type as Input;
-  return { ...option, type, saved_card_terms, ...(provider_id ? { provider_id } : {}) };
+  const raw = option.type as Input;
+  if (raw.type === "stripe" || raw.type === "monri") {
+    const { type, provider_id, saved_card_terms = null } = raw;
+    return {
+      ...option,
+      type,
+      saved_card_terms,
+      pays_within: null,
+      ...(provider_id ? { provider_id } : {}),
+    };
+  }
+  if (raw.type === "manual_prepaid") {
+    return { ...option, saved_card_terms: null, pays_within: raw.pays_within ?? null };
+  }
+  return { ...option, saved_card_terms: null, pays_within: null };
+}
+
+function collectionAsSent(collection: Input): Input {
+  if (!Array.isArray(collection.fields)) return collection;
+  return {
+    ...collection,
+    fields: collection.fields.map((field) => {
+      if (!field || typeof field !== "object" || Array.isArray(field)) return field;
+      const { id, parent, key, label, type } = field as Input;
+      return { id, parent, key, label, type };
+    }),
+  };
+}
+
+function locationAsSent(location: Input): Input {
+  if (!location.address || typeof location.address !== "object" || Array.isArray(location.address)) return location;
+  return {
+    ...location,
+    address: toPostalAddressInput(location.address as Parameters<typeof toPostalAddressInput>[0]) as unknown as Input,
+  };
 }
 
 function experimentAsSent(experiment: Input): Input {
-  const variants = experiment.variants as { key: string; allocation_bps: number }[];
-  return { ...experiment, variants: Object.fromEntries(variants.map(({ key, allocation_bps }) => [key, allocation_bps])) };
+  const variants = experiment.variants as { key: string; basis_points: number }[];
+  return { ...experiment, variants: Object.fromEntries(variants.map(({ key, basis_points }) => [key, basis_points])) };
 }
 
 function automationNodeNextAsSent(next: unknown, nodeKeyById: Map<string, string>): unknown {
@@ -258,9 +325,9 @@ function automationAsSent(automation: Input): Input {
         const type = node.type && typeof node.type === "object" && !Array.isArray(node.type) ? { ...(node.type as Input) } : node.type;
         if (type && typeof type === "object" && !Array.isArray(type)) {
           const typeInput = type as Input;
-          if (typeof typeInput.automation_node_id === "string") {
-            typeInput.node_key = nodeKeyById.get(typeInput.automation_node_id) ?? typeInput.automation_node_id;
-            delete typeInput.automation_node_id;
+          if (typeof typeInput.next_node_id === "string") {
+            typeInput.node_key = nodeKeyById.get(typeInput.next_node_id) ?? typeInput.next_node_id;
+            delete typeInput.next_node_id;
           }
           for (const branch of ["next", "matched", "timed_out", "yes", "no", "open", "closed", "on_success", "on_failure"]) {
             if (branch in typeInput) typeInput[branch] = automationNodeNextAsSent(typeInput[branch], nodeKeyById);
@@ -278,7 +345,17 @@ function automationAsSent(automation: Input): Input {
 
 export const parts: Part[] = [
   indexPart,
-  keyed("collection", "collections"),
+  itemPart(
+    "collection",
+    {
+      find: "collection find",
+      get: "collection get",
+      getByKey: "collection get-by-key",
+      create: "collection create",
+      update: "collection update",
+    },
+    { index: "collections", asSent: collectionAsSent },
+  ),
   keyed("tax-category", "tax_categories"),
   itemPart(
     "payment-option",
@@ -295,7 +372,17 @@ export const parts: Part[] = [
   keyed("market", "markets"),
   keyed("sales-channel", "sales_channels"),
   keyed("zone", "zones", { part: "market", field: "market_id" }),
-  keyed("location", "locations"),
+  itemPart(
+    "location",
+    {
+      find: "location find",
+      get: "location get",
+      getByKey: "location get-by-key",
+      create: "location create",
+      update: "location update",
+    },
+    { index: "locations", asSent: locationAsSent },
+  ),
   itemPart(
     "fiscal-device",
     {
@@ -316,7 +403,7 @@ export const parts: Part[] = [
   keyed("booking-resource", "booking_resources"),
   keyed("booking-offering", "booking_offerings"),
   keyed("access", "access"),
-  identified("default-access-grant", "default_access_grants"),
+  identified("everyone-access-grant", "everyone_access_grants"),
   keyed("access-offering", "access_offerings"),
   itemPart(
     "access-plan",

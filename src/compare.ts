@@ -72,8 +72,17 @@ function isKeyedArray(value: unknown[], at: string): value is Array<Input & { ke
   return (field === "nodes" || field === "steps") && value.every((item) => isObject(item) && typeof item.key === "string");
 }
 
+function isRuleArray(value: unknown[], at: string): value is Array<Input & { id: string }> {
+  const field = at.split(".").pop() ?? "";
+  return field === "rules" && value.every((item) => isObject(item) && typeof item.id === "string");
+}
+
 function byKey(items: Array<Input & { key: string }>): Array<Input & { key: string }> {
   return [...items].sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+}
+
+function byId(items: Array<Input & { id: string }>): Array<Input & { id: string }> {
+  return [...items].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 }
 
 export function changes(wanted: unknown, current: unknown, at = "", found: Difference = { changed: [], hidden: [] }): Difference {
@@ -86,8 +95,16 @@ export function changes(wanted: unknown, current: unknown, at = "", found: Diffe
     return found;
   }
   if (Array.isArray(wanted) && Array.isArray(current) && wanted.length === current.length) {
-    const left = isKeyedArray(wanted, at) && isKeyedArray(current, at) ? byKey(wanted) : wanted;
-    const right = isKeyedArray(wanted, at) && isKeyedArray(current, at) ? byKey(current) : current;
+    const left = isKeyedArray(wanted, at) && isKeyedArray(current, at)
+      ? byKey(wanted)
+      : isRuleArray(wanted, at) && isRuleArray(current, at)
+        ? byId(wanted)
+        : wanted;
+    const right = isKeyedArray(wanted, at) && isKeyedArray(current, at)
+      ? byKey(current)
+      : isRuleArray(wanted, at) && isRuleArray(current, at)
+        ? byId(current)
+        : current;
     left.forEach((value, position) => changes(value, right[position], `${at}[${position}]`, found));
     return found;
   }

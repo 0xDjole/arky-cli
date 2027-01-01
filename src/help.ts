@@ -60,7 +60,7 @@ export function groupHelp(words: string[]): unknown {
   return {
     usage: "arky <command> [--field value] [--input file.json]",
     environment: {
-      ARKY_TOKEN: "API token. Without it the saved login is used",
+      ARKY_API_TOKEN: "API token. Without it the saved login is used",
       ARKY_API_URL: "Another Arky server, for example http://127.0.0.1:8000",
     },
     own_commands: Object.fromEntries(Object.entries(ownCommands).map(([name, { does }]) => [name, does])),

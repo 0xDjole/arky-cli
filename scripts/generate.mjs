@@ -7,7 +7,7 @@ import ts from "typescript";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = fileURLToPath(import.meta.resolve("arky-sdk")).replace(/\.js$/, ".d.ts");
 const groups = new Set(["space", "content", "commerce", "notification", "support"]);
-const optionTypes = new Set(["RequestOptions", "AdminRequestOptions", "ClientRequestOptions"]);
+const optionTypes = new Set(["RequestOptions", "AdminRequestOptions", "StorefrontRequestOptions"]);
 
 const program = ts.createProgram([entry], {
   strict: true,
@@ -201,8 +201,14 @@ function collect(type, path) {
       const answer = checker.getReturnTypeOfSignature(signatures[0]);
       if (answer.symbol?.name !== "Promise") continue;
       const { positions, ...input } = inputOf(signatures, at);
+      const baseWords =
+        at[0] === "space" && (at[1] === "grants" || at[1] === "plan")
+          ? [`space-${at[1]}`, ...at.slice(2)]
+          : at.length > 2 && groups.has(at[0])
+            ? at.slice(1)
+            : at;
       commands.push({
-        words: (at.length > 2 && groups.has(at[0]) ? at.slice(1) : at).map(kebab),
+        words: baseWords.map(kebab),
         path: at,
         input,
         ...(positions ? { positions } : {}),
